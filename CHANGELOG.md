@@ -1,5 +1,13 @@
 # CHANGELOG
 
+## 2026-12-21 18:00 — README actualizado al estado de `pf-id-d`
+
+**Para quién:** quien lee o mantiene identidad. Solo documentación; sin cambio de código, contrato ni comportamiento.
+
+**Cambios:** el README seguía en "scaffolding inicial" y describía cinco operaciones de sesión. Ahora lista las rutas montadas (sesión, alcances, sujetos, tenants), los siete eventos del outbox, qué cablea y qué no cablea `cmd/api` en modo standalone, la tabla completa de variables de entorno (incluidas `IDENTIDAD_REDIS_URL` y las `IDENTIDAD_KEYCLOAK_ADMIN_*`), los pasos para la integración con Keycloak, la CI y la estructura actual. Aclara que el adaptador de Cognito del ADR 37 aún no existe y que `REPORTE-BRECHAS.md` es un registro de 2026-10-16.
+
+**Archivos modificados:** `README.md`, `CHANGELOG.md`
+
 ## 2026-11-20 — `idp_subject` en los eventos de gobierno (tracer.46, DEC-148 #59)
 
 **Para quién:** `pf-svc-mensajeria`, que resuelve al sujeto por el `sub` del token y con esto puede habilitar la transferencia de conversación (mensajeria #68).
