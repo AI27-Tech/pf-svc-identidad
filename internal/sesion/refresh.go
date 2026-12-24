@@ -87,7 +87,7 @@ func (s *servicio) refrescar(ctx context.Context, refreshToken string) (Emitida,
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	st := newStore(s.tx)
-	actual, revocada, tenantActivo, err := st.lockSesionParaRefresco(ctx, tx, sesionID)
+	actual, revocada, tenantActivo, idpFila, err := st.lockSesionParaRefresco(ctx, tx, sesionID)
 	if err != nil {
 		return Emitida{}, err
 	}
@@ -100,6 +100,12 @@ func (s *servicio) refrescar(ctx context.Context, refreshToken string) (Emitida,
 		// A-4 Reject: no se refresca una sesión revocada. 401, el cliente debe
 		// reautenticarse. El token que el IdP acaba de emitir no se devuelve.
 		return Emitida{}, errors.NewNoAutorizado("la sesión fue revocada")
+	}
+	if idpFila != "" && tok.IdpSessionID != "" && idpFila != tok.IdpSessionID {
+		// El token trae el sesion_id de esta fila pero viene de otra sesión del
+		// IdP (p. ej. el atributo custom:sesion_id de Cognito quedó apuntando a
+		// otra sesión). No se extiende una sesión ajena: 401, como una revocada.
+		return Emitida{}, errors.NewNoAutorizado("la sesión no corresponde")
 	}
 
 	nuevaExpira, err := s.expiryPolicy.AtRefresh(actual, tok)
@@ -137,27 +143,31 @@ func mapearErrorRefresco(err error) error {
 }
 
 // lockSesionParaRefresco bloquea la fila de la sesión (FOR UPDATE) y devuelve su
-// expiración actual, si está revocada y si el tenant de su sujeto sigue activo
-// (un tenant_id sin fila cuenta como activo, igual que en el resolver). Error
-// ErrNoEncontrada si no existe.
-func (st *store) lockSesionParaRefresco(ctx context.Context, tx pgx.Tx, sesionID string) (expiraActual time.Time, revocada, tenantActivo bool, err error) {
+// expiración actual, si está revocada, si el tenant de su sujeto sigue activo
+// (un tenant_id sin fila cuenta como activo, igual que en el resolver) y su
+// idp_session_id (vacío si es nulo). Error ErrNoEncontrada si no existe.
+func (st *store) lockSesionParaRefresco(ctx context.Context, tx pgx.Tx, sesionID string) (expiraActual time.Time, revocada, tenantActivo bool, idpSessionID string, err error) {
 	var revocadaEn *time.Time
+	var idp *string
 	err = tx.QueryRow(ctx,
-		`SELECT s.expira_en, s.revocada_en, COALESCE(t.activa, true)
+		`SELECT s.expira_en, s.revocada_en, COALESCE(t.activa, true), s.idp_session_id
 		   FROM identidad.sesion s
 		   JOIN identidad.sujeto su ON su.id = s.sujeto_id
 		   LEFT JOIN identidad.tenant t ON t.id = su.tenant_id
 		  WHERE s.sesion_id = $1
 		  FOR UPDATE OF s`,
 		sesionID,
-	).Scan(&expiraActual, &revocadaEn, &tenantActivo)
+	).Scan(&expiraActual, &revocadaEn, &tenantActivo, &idp)
 	if stderrors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, false, ErrNoEncontrada
+		return time.Time{}, false, false, "", ErrNoEncontrada
 	}
 	if err != nil {
-		return time.Time{}, false, false, fmt.Errorf("refresco: bloquear fila: %w", err)
+		return time.Time{}, false, false, "", fmt.Errorf("refresco: bloquear fila: %w", err)
 	}
-	return expiraActual, revocadaEn != nil, tenantActivo, nil
+	if idp != nil {
+		idpSessionID = *idp
+	}
+	return expiraActual, revocadaEn != nil, tenantActivo, idpSessionID, nil
 }
 
 // actualizarExpiracion fija expira_en de la fila (A-3 b). No toca otras columnas.
