@@ -49,7 +49,9 @@ type Interaccion interface {
 //  4. revoca la sesión que resulta: la herramienta no deja sesiones vivas.
 //
 // Si falla a medias se puede volver a correr: mientras el TOTP no quede
-// verificado, el paso 1 lo deja pasar y el paso 2 reinicia la contraseña.
+// verificado, el paso 1 lo deja pasar y el paso 2 reinicia la contraseña. Si
+// falló solo la marca, la corrida siguiente llega al reto SOFTWARE_TOKEN_MFA y
+// la escribe ahí.
 // Ningún error lleva contraseñas, códigos ni tokens.
 func (a *adapter) AltaAsistida(ctx context.Context, usuario string, in Interaccion) error {
 	pool, cliente := aws.String(a.cfg.UserPoolID), aws.String(a.cfg.ClientID)
@@ -97,8 +99,14 @@ func (a *adapter) AltaAsistida(ctx context.Context, usuario string, in Interacci
 		return fmt.Errorf("fijar la contraseña nueva: %w", err)
 	}
 	if r.ChallengeName == types.ChallengeNameTypeSoftwareTokenMfa {
-		// Tenía TOTP sin la marca del paso 1 (dado de alta por otra vía).
-		return errors.New("idp/cognito: el usuario ya tenía TOTP; su contraseña quedó como la que acaba de escribir y ya puede iniciar sesión")
+		// Tenía TOTP sin la marca del paso 1: dado de alta por otra vía, o una
+		// corrida anterior falló al marcarlo. Se marca aquí para que la
+		// siguiente corrida se detenga en el paso 1 y no vuelva a cambiar la
+		// contraseña.
+		if err := a.marcarTOTP(ctx, usuario); err != nil {
+			return fmt.Errorf("el usuario ya tenía TOTP y su contraseña quedó como la que acaba de escribir, pero no se pudo marcar el TOTP como preferido: %w", err)
+		}
+		return errors.New("idp/cognito: el usuario ya tenía TOTP; quedó marcado como preferido, su contraseña quedó como la que acaba de escribir y ya puede iniciar sesión")
 	}
 	if r.ChallengeName != types.ChallengeNameTypeMfaSetup {
 		return fmt.Errorf("idp/cognito: se esperaba el reto MFA_SETUP y llegó %q", r.ChallengeName)
@@ -128,10 +136,7 @@ func (a *adapter) AltaAsistida(ctx context.Context, usuario string, in Interacci
 	// Con el MFA del pool en ON, un TOTP verificado NO aparece en
 	// UserMFASettingList (medido en E4-T11). Marcarlo como preferido es lo que
 	// deja la huella que el paso 1 revisa en la siguiente corrida.
-	if _, err := a.api.AdminSetUserMFAPreference(ctx, &cip.AdminSetUserMFAPreferenceInput{
-		UserPoolId: pool, Username: aws.String(usuario),
-		SoftwareTokenMfaSettings: &types.SoftwareTokenMfaSettingsType{Enabled: true, PreferredMfa: true},
-	}); err != nil {
+	if err := a.marcarTOTP(ctx, usuario); err != nil {
 		return fmt.Errorf("el TOTP quedó verificado, pero no se pudo marcar como preferido: %w", err)
 	}
 
@@ -153,6 +158,16 @@ func (a *adapter) AltaAsistida(ctx context.Context, usuario string, in Interacci
 		return fmt.Errorf("el TOTP quedó dado de alta, pero no se pudo revocar la sesión de la herramienta: %w", err)
 	}
 	return nil
+}
+
+// marcarTOTP deja el TOTP como preferido con AdminSetUserMFAPreference. Es la
+// marca que el paso 1 de AltaAsistida revisa en UserMFASettingList.
+func (a *adapter) marcarTOTP(ctx context.Context, usuario string) error {
+	_, err := a.api.AdminSetUserMFAPreference(ctx, &cip.AdminSetUserMFAPreferenceInput{
+		UserPoolId: aws.String(a.cfg.UserPoolID), Username: aws.String(usuario),
+		SoftwareTokenMfaSettings: &types.SoftwareTokenMfaSettingsType{Enabled: true, PreferredMfa: true},
+	})
+	return err
 }
 
 // uriTOTP arma la URI `otpauth://totp/<emisor>:<usuario>?secret=…&issuer=…`

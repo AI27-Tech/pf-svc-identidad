@@ -472,3 +472,33 @@ func TestAltaAsistidaFlujoCompleto(t *testing.T) {
 		t.Errorf("AdminRevokeUserSession(%q, %q); se esperaba (%q, %q)", aws.ToString(rev.Username), aws.ToString(rev.SessionId), usuarioCanonico, sidDePrueba)
 	}
 }
+
+// TestAltaAsistidaReparaLaMarca: si AdminSetUserMFAPreference falla después
+// de verificar el TOTP, la corrida siguiente (que no ve la marca) recibe
+// SOFTWARE_TOKEN_MFA y escribe la marca. Con la marca, la tercera se detiene
+// sin cambiar la contraseña (TestAltaAsistidaRechazaAUsuarioConTOTP).
+func TestAltaAsistidaReparaLaMarca(t *testing.T) {
+	ctx := context.Background()
+	f := &adminFalso{errs: map[string]error{"AdminSetUserMFAPreference": errAPI("InternalErrorException")}}
+	if err := adminDePrueba(f).AltaAsistida(ctx, usuarioDePrueba, &interaccionFalsa{}); err == nil {
+		t.Fatal("corrida 1: esperaba error al fallar la marca")
+	}
+	if ultima := f.llamadas[len(f.llamadas)-1]; ultima != "AdminSetUserMFAPreference" {
+		t.Fatalf("corrida 1: llamadas = %v; debía detenerse en la marca, sin cerrar el reto", f.llamadas)
+	}
+
+	// Corrida 2: el TOTP ya está verificado pero sin marca.
+	f = &adminFalso{retoTrasContrasena: types.ChallengeNameTypeSoftwareTokenMfa}
+	err := adminDePrueba(f).AltaAsistida(ctx, usuarioDePrueba, &interaccionFalsa{})
+	if err == nil || errors.Is(err, ErrYaTieneTOTP) {
+		t.Fatalf("corrida 2: esperaba el aviso de TOTP previo, obtuvo %v", err)
+	}
+	want := []string{"AdminGetUser", "AdminSetUserPassword", "AdminInitiateAuth", "AdminRespondToAuthChallenge:NEW_PASSWORD_REQUIRED", "AdminSetUserMFAPreference"}
+	if !reflect.DeepEqual(f.llamadas, want) {
+		t.Fatalf("corrida 2: llamadas = %v\nse esperaba    %v", f.llamadas, want)
+	}
+	pref := f.entradas["AdminSetUserMFAPreference"][0].(*cip.AdminSetUserMFAPreferenceInput)
+	if aws.ToString(pref.Username) != usuarioCanonico || !pref.SoftwareTokenMfaSettings.Enabled || !pref.SoftwareTokenMfaSettings.PreferredMfa {
+		t.Errorf("corrida 2: marca mal armada: %q %+v", aws.ToString(pref.Username), pref.SoftwareTokenMfaSettings)
+	}
+}
