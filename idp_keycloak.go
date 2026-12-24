@@ -51,7 +51,8 @@ type IdpAdmin = idp.IdpAdmin
 
 // IDPAdminDe devuelve la administración de usuarios y grupos del proveedor dado,
 // o nil si no la implementa. El adaptador de NewIDPKeycloak la implementa con su
-// propia cuenta de servicio (AdminClientID, DEC-073), así que la raíz inyecta
+// propia cuenta de servicio (AdminClientID, DEC-073); el de NewIDPCognito, con
+// el mismo rol de la tarea (DEC-188 #5, E4-T11). Así la raíz inyecta
 // identidad.Deps{IDP: p, IDPAdmin: IDPAdminDe(p)} sin construir un segundo
 // adaptador. Con nil, el gobierno responde 503 en lo que toca el IdP.
 func IDPAdminDe(p IdentityProvider) IdpAdmin {

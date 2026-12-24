@@ -139,8 +139,10 @@ type SesionLinker interface {
 //
 // Usa una cuenta de servicio SEPARADA de la que revoca sesiones (C4/G-4,
 // DEC-073): la de revocación no tiene permiso de administrar usuarios y no se
-// amplía. El adaptador real de Keycloak y el doble en memoria implementan esta
-// interfaz y ambos cumplen la suite de contrato idptest.
+// amplía. En Cognito los dos permisos son del mismo rol de la tarea (DEC-188
+// #5), una separación más débil que se revisa antes de `prod`. Los adaptadores
+// de Keycloak y Cognito y el doble en memoria implementan esta interfaz y
+// cumplen la suite de contrato idptest.
 type IdpAdmin interface {
 	// CrearUsuario da de alta al usuario con su atributo de tenant (inmutable
 	// por el propio usuario, E4-T1) y lo coloca en el grupo del rol inicial.
