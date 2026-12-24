@@ -37,6 +37,9 @@ type adminFalso struct {
 	atributos []types.AttributeType // respuesta de AdminGetUser
 	grupos    []types.GroupType     // respuesta de AdminListGroupsForUser
 	mfa       []string              // UserMFASettingList de AdminGetUser
+
+	// Alta asistida: reto que sigue a NEW_PASSWORD_REQUIRED (por omisión MFA_SETUP).
+	retoTrasContrasena types.ChallengeNameType
 }
 
 func (f *adminFalso) anotar(op string, in any) error {
@@ -87,6 +90,61 @@ func (f *adminFalso) ListUsers(_ context.Context, in *cip.ListUsersInput, _ ...f
 func (f *adminFalso) AdminSetUserPassword(_ context.Context, in *cip.AdminSetUserPasswordInput, _ ...func(*cip.Options)) (*cip.AdminSetUserPasswordOutput, error) {
 	return &cip.AdminSetUserPasswordOutput{}, f.anotar("AdminSetUserPassword", in)
 }
+
+// Alta asistida. Cada paso devuelve una sesión propia para comprobar que el
+// siguiente usa la del anterior.
+
+const (
+	usuarioCanonico = "ana-canonico" // USER_ID_FOR_SRP y `username` del access token
+	secretoDePrueba = "JBSWY3DPEHPK3PXP"
+)
+
+func (f *adminFalso) AdminInitiateAuth(_ context.Context, in *cip.AdminInitiateAuthInput, _ ...func(*cip.Options)) (*cip.AdminInitiateAuthOutput, error) {
+	return &cip.AdminInitiateAuthOutput{
+		ChallengeName: types.ChallengeNameTypeNewPasswordRequired, Session: aws.String("s-inicio"),
+		ChallengeParameters: map[string]string{"USER_ID_FOR_SRP": usuarioCanonico},
+	}, f.anotar("AdminInitiateAuth", in)
+}
+
+func (f *adminFalso) AdminRespondToAuthChallenge(_ context.Context, in *cip.AdminRespondToAuthChallengeInput, _ ...func(*cip.Options)) (*cip.AdminRespondToAuthChallengeOutput, error) {
+	err := f.anotar("AdminRespondToAuthChallenge:"+string(in.ChallengeName), in)
+	if in.ChallengeName == types.ChallengeNameTypeMfaSetup {
+		access := jwtDePrueba(`{"sid":"` + sidDePrueba + `","username":"` + usuarioCanonico + `"}`)
+		return &cip.AdminRespondToAuthChallengeOutput{AuthenticationResult: &types.AuthenticationResultType{AccessToken: aws.String(access), ExpiresIn: 3600}}, err
+	}
+	reto := f.retoTrasContrasena
+	if reto == "" {
+		reto = types.ChallengeNameTypeMfaSetup
+	}
+	return &cip.AdminRespondToAuthChallengeOutput{ChallengeName: reto, Session: aws.String("s-contrasena")}, err
+}
+
+func (f *adminFalso) AssociateSoftwareToken(_ context.Context, in *cip.AssociateSoftwareTokenInput, _ ...func(*cip.Options)) (*cip.AssociateSoftwareTokenOutput, error) {
+	return &cip.AssociateSoftwareTokenOutput{SecretCode: aws.String(secretoDePrueba), Session: aws.String("s-asociar")}, f.anotar("AssociateSoftwareToken", in)
+}
+
+func (f *adminFalso) VerifySoftwareToken(_ context.Context, in *cip.VerifySoftwareTokenInput, _ ...func(*cip.Options)) (*cip.VerifySoftwareTokenOutput, error) {
+	return &cip.VerifySoftwareTokenOutput{Status: types.VerifySoftwareTokenResponseTypeSuccess, Session: aws.String("s-verificar")}, f.anotar("VerifySoftwareToken", in)
+}
+
+func (f *adminFalso) AdminSetUserMFAPreference(_ context.Context, in *cip.AdminSetUserMFAPreferenceInput, _ ...func(*cip.Options)) (*cip.AdminSetUserMFAPreferenceOutput, error) {
+	return &cip.AdminSetUserMFAPreferenceOutput{}, f.anotar("AdminSetUserMFAPreference", in)
+}
+
+func (f *adminFalso) AdminRevokeUserSession(_ context.Context, in *cip.AdminRevokeUserSessionInput, _ ...func(*cip.Options)) (*cip.AdminRevokeUserSessionOutput, error) {
+	return &cip.AdminRevokeUserSessionOutput{}, f.anotar("AdminRevokeUserSession", in)
+}
+
+// interaccionFalsa es la persona presente: da la contraseña y el código, y
+// guarda lo que se le mostró.
+type interaccionFalsa struct{ secreto, uri string }
+
+func (*interaccionFalsa) ContrasenaNueva() (string, error) { return "Nueva-Contrasena-1!", nil }
+func (i *interaccionFalsa) MostrarTOTP(secreto, uri string) error {
+	i.secreto, i.uri = secreto, uri
+	return nil
+}
+func (*interaccionFalsa) CodigoTOTP() (string, error) { return "123456", nil }
 
 // conUsuario es un falso cuyo ListUsers encuentra al usuario de prueba.
 func conUsuario() *adminFalso {
@@ -349,5 +407,68 @@ func TestAltaAsistidaRechazaAUsuarioConTOTP(t *testing.T) {
 	}
 	if want := []string{"AdminGetUser"}; !reflect.DeepEqual(f.llamadas, want) {
 		t.Errorf("llamadas = %v, se esperaba %v: no debía cambiar la contraseña", f.llamadas, want)
+	}
+}
+
+func TestAltaAsistidaFlujoCompleto(t *testing.T) {
+	f := &adminFalso{}
+	in := &interaccionFalsa{}
+	if err := adminDePrueba(f).AltaAsistida(context.Background(), usuarioDePrueba, in); err != nil {
+		t.Fatalf("AltaAsistida: %v", err)
+	}
+	want := []string{
+		"AdminGetUser", "AdminSetUserPassword", "AdminInitiateAuth",
+		"AdminRespondToAuthChallenge:NEW_PASSWORD_REQUIRED",
+		"AssociateSoftwareToken", "VerifySoftwareToken",
+		"AdminSetUserMFAPreference", // la marca va antes del cierre del reto
+		"AdminRespondToAuthChallenge:MFA_SETUP", "AdminRevokeUserSession",
+	}
+	if !reflect.DeepEqual(f.llamadas, want) {
+		t.Fatalf("llamadas = %v\nse esperaba    %v", f.llamadas, want)
+	}
+
+	// La temporal que se fija es la que se usa para iniciar sesión.
+	temp := aws.ToString(f.entradas["AdminSetUserPassword"][0].(*cip.AdminSetUserPasswordInput).Password)
+	ini := f.entradas["AdminInitiateAuth"][0].(*cip.AdminInitiateAuthInput)
+	if temp == "" || ini.AuthParameters["PASSWORD"] != temp || ini.AuthFlow != types.AuthFlowTypeAdminUserPasswordAuth {
+		t.Errorf("AdminInitiateAuth no usa la temporal recién fijada: %+v", ini)
+	}
+
+	// Cada paso usa la sesión del anterior.
+	contrasena := f.entradas["AdminRespondToAuthChallenge:NEW_PASSWORD_REQUIRED"][0].(*cip.AdminRespondToAuthChallengeInput)
+	asociar := f.entradas["AssociateSoftwareToken"][0].(*cip.AssociateSoftwareTokenInput)
+	verificar := f.entradas["VerifySoftwareToken"][0].(*cip.VerifySoftwareTokenInput)
+	cierre := f.entradas["AdminRespondToAuthChallenge:MFA_SETUP"][0].(*cip.AdminRespondToAuthChallengeInput)
+	if aws.ToString(contrasena.Session) != "s-inicio" || aws.ToString(asociar.Session) != "s-contrasena" ||
+		aws.ToString(verificar.Session) != "s-asociar" || aws.ToString(cierre.Session) != "s-verificar" {
+		t.Errorf("sesiones encadenadas mal: %q %q %q %q", aws.ToString(contrasena.Session),
+			aws.ToString(asociar.Session), aws.ToString(verificar.Session), aws.ToString(cierre.Session))
+	}
+	if contrasena.ChallengeResponses["NEW_PASSWORD"] != "Nueva-Contrasena-1!" || contrasena.ChallengeResponses["USERNAME"] != usuarioCanonico {
+		t.Errorf("NEW_PASSWORD_REQUIRED mal armado: %v", contrasena.ChallengeResponses)
+	}
+	if aws.ToString(verificar.UserCode) != "123456" {
+		t.Errorf("VerifySoftwareToken con código %q", aws.ToString(verificar.UserCode))
+	}
+	if in.secreto != secretoDePrueba || in.uri != uriTOTP(usuarioCanonico, secretoDePrueba) {
+		t.Errorf("MostrarTOTP(%q, %q)", in.secreto, in.uri)
+	}
+
+	// El trigger exige un sesion_id para emitir.
+	if cierre.ClientMetadata["sesion_id"] == "" {
+		t.Errorf("la respuesta a MFA_SETUP no lleva ClientMetadata[sesion_id]: %v", cierre.ClientMetadata)
+	}
+
+	// TOTP marcado como preferido, con el username canónico.
+	pref := f.entradas["AdminSetUserMFAPreference"][0].(*cip.AdminSetUserMFAPreferenceInput)
+	if aws.ToString(pref.Username) != usuarioCanonico || pref.SoftwareTokenMfaSettings == nil ||
+		!pref.SoftwareTokenMfaSettings.Enabled || !pref.SoftwareTokenMfaSettings.PreferredMfa {
+		t.Errorf("AdminSetUserMFAPreference mal armado: %q %+v", aws.ToString(pref.Username), pref.SoftwareTokenMfaSettings)
+	}
+
+	// Se revoca la sesión del token: su username y su sid.
+	rev := f.entradas["AdminRevokeUserSession"][0].(*cip.AdminRevokeUserSessionInput)
+	if aws.ToString(rev.Username) != usuarioCanonico || aws.ToString(rev.SessionId) != sidDePrueba {
+		t.Errorf("AdminRevokeUserSession(%q, %q); se esperaba (%q, %q)", aws.ToString(rev.Username), aws.ToString(rev.SessionId), usuarioCanonico, sidDePrueba)
 	}
 }
