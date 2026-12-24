@@ -31,6 +31,8 @@ func TestClasificacionDeErrores(t *testing.T) {
 		{opIssue, errAPI("UserNotFoundException"), idp.ErrCredencialInvalida},
 		{opIssue, errAPI("PasswordResetRequiredException"), idp.ErrCredencialInvalida},
 		{opIssue, errAPI("UserNotConfirmedException"), idp.ErrCredencialInvalida},
+		{opIssue, errAPI("UserLambdaValidationException"), idp.ErrCredencialInvalida}, // rechazo deliberado del trigger
+		{opIssue, errAPI("UnexpectedLambdaException"), idp.ErrProveedorNoDisponible},  // falla de la Lambda
 		{opIssue, errAPI("TooManyRequestsException"), idp.ErrProveedorNoDisponible},
 		{opIssue, errAPI("InternalErrorException"), idp.ErrProveedorNoDisponible},
 		{opIssue, errAPI("LimitExceededException"), idp.ErrProveedorNoDisponible},
@@ -39,6 +41,7 @@ func TestClasificacionDeErrores(t *testing.T) {
 		{opIssue, errors.New("dial tcp: no such host"), idp.ErrProveedorNoDisponible},
 		{opRefresh, errAPI("NotAuthorizedException"), idp.ErrRefreshInvalido},
 		{opRefresh, errAPI("UserNotFoundException"), idp.ErrRefreshInvalido},
+		{opRefresh, errAPI("UserLambdaValidationException"), idp.ErrRefreshInvalido}, // rol quitado o sin sesion_id
 		{opRefresh, errAPI("TooManyRequestsException"), idp.ErrProveedorNoDisponible},
 		{opRevoke, errAPI("ResourceNotFoundException"), nil},
 		{opRevoke, errAPI("UserNotFoundException"), nil},

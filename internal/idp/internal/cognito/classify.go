@@ -60,10 +60,18 @@ var codigosPorOp = map[string]map[string]categoria{
 		"UserNotFoundException":          credencialInvalida,
 		"PasswordResetRequiredException": credencialInvalida,
 		"UserNotConfirmedException":      credencialInvalida,
+		// El trigger pretoken rechazó la emisión a propósito (sin rol único, sin
+		// tenant o sin sesion_id). Es una negativa, no una caída: 401, no 503.
+		// UnexpectedLambdaException e InvalidLambdaResponseException (fallas de la
+		// Lambda) siguen como proveedor no disponible.
+		"UserLambdaValidationException": credencialInvalida,
 	},
 	opRefresh: {
 		"NotAuthorizedException": refreshInvalido, // medido: refresh basura, revocado o de usuario deshabilitado
 		"UserNotFoundException":  refreshInvalido,
+		// Rechazo del trigger al refrescar (rol quitado, DEC-091; atributo
+		// custom:sesion_id faltante, DEC-188 #1): el frontend debe volver al login.
+		"UserLambdaValidationException": refreshInvalido,
 	},
 	opRevoke: {
 		"ResourceNotFoundException": exito, // medido: sesión inexistente o de otro Username; idempotente (P13)
