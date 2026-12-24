@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-const sidDePrueba = "tknl6sc5ve2yd5km45w4kjn2v8hs" // forma medida en E4-T8 (28 caracteres)
+const sidDePrueba = "tkn0prueba0000000000000000x1" // sintético, con la forma medida en E4-T8 (28 caracteres)
 
 func TestIdpSessionIDIdaYVuelta(t *testing.T) {
 	for _, usuario := range []string{"spike-alta3", "correo@ejemplo.com", "con:dos:puntos"} {
@@ -34,7 +34,7 @@ func TestParseIdpSessionIDRechazaLoQueNoEmiteElAdaptador(t *testing.T) {
 		"session_state keycloak":   "5f0c8c3e-2f7b-4f43-9b8e-0e0c5f7d9a11",
 		"sin usuario":              ":" + sidDePrueba,
 		"sid corto":                "u:tkn123",
-		"sid con mayúsculas":       "u:TKNL6SC5VE2YD5KM45W4KJN2V8HS",
+		"sid con mayúsculas":       "u:TKN0PRUEBA0000000000000000X1",
 		"sid con guion":            "u:tkn-6sc5ve2yd5km45w4kjn2v8h",
 		"sid vacío":                "u:",
 		"sid al inicio (al revés)": sidDePrueba + ":u",
