@@ -6,7 +6,7 @@
 
 **Cambios:**
 - `internal/pretoken.Componer` (función pura) recibe el evento `V2_0` de Cognito (`events.CognitoEventUserPoolsPreTokenGenV2_0`) y llena la respuesta del access token con `tenant_id`, `rol`, `audiencia`, `sesion_id` y `aud`. Reusa `claims.Componer` y el enum de roles del contrato; la `Audiencia` se deriva del rol (DEC-054) y nunca se lee de `clientMetadata` (P10).
-- `sesion_id`: de `clientMetadata` en la emisión y de `custom:sesion_id` en el refresco, cuando `clientMetadata` llega vacío (DEC-188 #1).
+- `sesion_id`: el origen depende del evento, sin respaldo cruzado (DEC-188 #1). En la emisión solo `clientMetadata`; en el refresco solo `custom:sesion_id`, porque la API pública `GetTokensFromRefreshToken` acepta `ClientMetadata` del propio usuario y no debe poder fijar su `sesion_id`. Una emisión sin `clientMetadata` no hereda el id de la sesión anterior: no hay token.
 - *Scopes*: agrega `ai27/portal` (Audiencia `Cliente`) o `ai27/interno` (`Interno`) y suprime `aws.cognito.signin.user.admin`. El ID token y los grupos no cambian.
 - Falla cerrado (Cognito no emite token) con un `triggerSource` distinto de `Authentication`, `RefreshTokens` o `NewPasswordChallenge`, con versión de evento distinta de `V2_0`, sin `clientId`, sin `tenant_id`, sin `sesion_id`, o con cero o más de un grupo de rol (DEC-084 pendiente).
 - `cmd/pretoken`: binario de Lambda (`bootstrap` para `provided.al2023` sobre `arm64`, por confirmar con Infraestructura). Escribe una línea JSON por invocación con `triggerSource`, `resultado`, `motivo` y `latencia_ms`, sin tokens ni datos del usuario.

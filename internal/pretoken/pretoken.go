@@ -87,12 +87,7 @@ func Componer(ev Evento) (Evento, error) {
 	if err != nil {
 		return ev, err
 	}
-	// En la emisión identidad manda el sesion_id por clientMetadata; en el
-	// refresco Cognito no manda clientMetadata y vale el atributo (DEC-188 #1).
-	sesion := req.ClientMetadata["sesion_id"]
-	if sesion == "" {
-		sesion = req.UserAttributes["custom:sesion_id"]
-	}
+	sesion := sesionID(ev.TriggerSource, req)
 	if sesion == "" {
 		return ev, ErrSinSesion
 	}
@@ -136,4 +131,18 @@ func rolUnico(grupos []string) (roles.Rol, error) {
 		return "", ErrRolNoUnico
 	}
 	return rol, nil
+}
+
+// sesionID elige el origen del sesion_id por tipo de evento, sin respaldo
+// cruzado (DEC-188 #1). En la emisión solo vale clientMetadata, que manda
+// identidad por AdminRespondToAuthChallenge. En el refresco solo vale el
+// atributo custom:sesion_id que escribe identidad: un usuario con su refresh
+// token puede llamar a la API pública GetTokensFromRefreshToken con su propio
+// ClientMetadata, y ese valor no debe llegar al token. Sin respaldo, una
+// emisión sin clientMetadata tampoco hereda el id de la sesión anterior.
+func sesionID(triggerSource string, req events.CognitoEventUserPoolsPreTokenGenRequestV2_0) string {
+	if triggerSource == "TokenGeneration_RefreshTokens" {
+		return req.UserAttributes["custom:sesion_id"]
+	}
+	return req.ClientMetadata["sesion_id"]
 }
