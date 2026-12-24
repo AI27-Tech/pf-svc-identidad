@@ -17,6 +17,8 @@
 - `golang.org/x/term` pasa a dependencia directa (ya estaba en el grafo, por `testcontainers`).
 - Pruebas: unitarias con un cliente falso (orden quitar-agregar, idempotencia de `CrearUsuario`, clasificación, resolución `sub` → `Username`, contraseña temporal, URI `otpauth://`). Integración `-tags integration` contra el pool desechable de E4-T8: la suite de administración de `idptest`, el estado real de cada operación y la herramienta de punta a punta con el código TOTP generado. Los usuarios `it-admin-…` se borran al final.
 
+**Ajuste tras la revisión semántica** (`.scratch/semantic-review/identidad-59.md` del workspace, hallazgos 1 y 2): si la marca del TOTP falló en una corrida, la siguiente la escribe al recibir `SOFTWARE_TOKEN_MFA` y la tercera ya no cambia la contraseña. Prueba unitaria del flujo completo de `AltaAsistida` (orden de llamadas, `sesion_id` del cierre, marca y revocación con el `sid` del token) y de esa reparación, en `admin_test.go`.
+
 **Archivos:** `go.mod`, `idp_keycloak.go`, `idp_keycloak_test.go`, `README.md`, `cmd/alta-asistida/main.go`, `internal/idp/port.go`, `internal/idp/cognito/cognito.go`, `internal/idp/internal/cognito/{adapter.go,admin.go,altaasistida.go,classify.go,config.go,adapter_test.go,admin_test.go,integration_admin_test.go}`.
 
 ## 2026-12-23 — Adaptador `IdentityProvider` de Cognito (E4-T10, DEC-188)
