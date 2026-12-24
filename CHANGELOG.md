@@ -1,5 +1,21 @@
 # CHANGELOG
 
+## 2026-12-23 — Trigger de pre-generación de token de Cognito (E4-T9, DEC-188 #1, ADR 16)
+
+**Para quién:** Infraestructura (Daniel), que despliega la Lambda del user pool, y los servicios que verifican el token: con Cognito reciben los mismos claims que con Keycloak.
+
+**Cambios:**
+- `internal/pretoken.Componer` (función pura) recibe el evento `V2_0` de Cognito (`events.CognitoEventUserPoolsPreTokenGenV2_0`) y llena la respuesta del access token con `tenant_id`, `rol`, `audiencia`, `sesion_id` y `aud`. Reusa `claims.Componer` y el enum de roles del contrato; la `Audiencia` se deriva del rol (DEC-054) y nunca se lee de `clientMetadata` (P10).
+- `sesion_id`: de `clientMetadata` en la emisión y de `custom:sesion_id` en el refresco, cuando `clientMetadata` llega vacío (DEC-188 #1).
+- *Scopes*: agrega `ai27/portal` (Audiencia `Cliente`) o `ai27/interno` (`Interno`) y suprime `aws.cognito.signin.user.admin`. El ID token y los grupos no cambian.
+- Falla cerrado (Cognito no emite token) con un `triggerSource` distinto de `Authentication`, `RefreshTokens` o `NewPasswordChallenge`, con versión de evento distinta de `V2_0`, sin `clientId`, sin `tenant_id`, sin `sesion_id`, o con cero o más de un grupo de rol (DEC-084 pendiente).
+- `cmd/pretoken`: binario de Lambda (`bootstrap` para `provided.al2023` sobre `arm64`, por confirmar con Infraestructura). Escribe una línea JSON por invocación con `triggerSource`, `resultado`, `motivo` y `latencia_ms`, sin tokens ni datos del usuario.
+- `go.mod` agrega `github.com/aws/aws-lambda-go v1.55.1`.
+- Pruebas: tabla por `triggerSource`, los nueve roles en emisión y refresco, dos grupos de rol, sin grupo de rol, grupo que no es rol, `clientMetadata` con `audiencia`, `rol` y `tenant_id` inyectados, origen del `sesion_id`, y falta de `sesion_id`, `tenant_id` y `clientId`, sobre fixtures con la forma del evento real. Prueba del log del handler.
+- Verificado en el user pool desechable del spike de E4-T8: login, refresco, cambio de rol con refresco y rechazo con dos grupos de rol.
+
+**Archivos:** `go.mod`, `go.sum`, `internal/pretoken/pretoken.go`, `internal/pretoken/pretoken_test.go`, `internal/pretoken/testdata/*.json`, `cmd/pretoken/main.go`, `cmd/pretoken/main_test.go`, `internal/claims/claims.go` (comentario), `README.md`, `.gitignore`.
+
 ## 2026-11-20 — `idp_subject` en los eventos de gobierno (tracer.46, DEC-148 #59)
 
 **Para quién:** `pf-svc-mensajeria`, que resuelve al sujeto por el `sub` del token y con esto puede habilitar la transferencia de conversación (mensajeria #68).
