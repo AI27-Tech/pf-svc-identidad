@@ -6,6 +6,9 @@
 *.dylib
 /api
 /cmd/api/api
+# Artefacto de la Lambda pretoken (README).
+bootstrap
+pretoken.zip
 
 # Artefactos de pruebas y cobertura.
 *.test
