@@ -79,9 +79,12 @@ func TestComponer(t *testing.T) {
 		{"clientMetadata gana al atributo", "autenticacion.json", func(ev *pretoken.Evento) {
 			ev.Request.UserAttributes["custom:sesion_id"] = "ses-atributo"
 		}, ok("cliente", "Cliente", "ai27/portal", "ses-emision"), nil},
-		{"clientMetadata con sesion_id vacio usa el atributo", "autenticacion.json", func(ev *pretoken.Evento) {
+		{"emision sin clientMetadata no hereda el atributo", "autenticacion.json", func(ev *pretoken.Evento) {
 			ev.Request.ClientMetadata["sesion_id"] = ""
 			ev.Request.UserAttributes["custom:sesion_id"] = "ses-atributo"
+		}, nil, pretoken.ErrSinSesion},
+		{"refresco ignora clientMetadata inyectado", "refresco.json", func(ev *pretoken.Evento) {
+			ev.Request.ClientMetadata = map[string]string{"sesion_id": "ses-inventado"}
 		}, ok("cliente", "Cliente", "ai27/portal", "ses-atributo"), nil},
 		{"sin sesion_id en emision", "autenticacion.json", func(ev *pretoken.Evento) {
 			ev.Request.ClientMetadata = nil
