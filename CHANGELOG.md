@@ -1,5 +1,24 @@
 # CHANGELOG
 
+## 2026-12-23 — Administración de usuarios sobre Cognito y primer acceso asistido (E4-T11, DEC-188 #3)
+
+**Para quién:** `pf-svc-core` y el panel (E8-T19): con `IDENTIDAD_IDP=cognito`, `IDPAdminDe(p)` ya devuelve la administración y el gobierno deja de responder 503 en lo que toca el IdP. Para el administrador que da el primer acceso: `cmd/alta-asistida`.
+
+**Cambios:**
+- El adaptador de Cognito implementa `idp.IdpAdmin`:
+  - `CrearUsuario`: `AdminCreateUser` con `custom:tenant_id`, `name`, `MessageAction=SUPPRESS` y una contraseña temporal de `crypto/rand` que no se devuelve ni se registra; luego `AdminAddUserToGroup` con el rol. Devuelve el `sub` (DEC-072). Si el usuario ya existe, lee su `sub` con `AdminGetUser` y completa el grupo si le falta. Si existe con otro tenant u otro rol, falla sin tocarlo.
+  - `DeshabilitarUsuario` / `HabilitarUsuario`: `AdminDisableUser` / `AdminEnableUser`.
+  - `MoverDeGrupo`: quita el rol anterior y después agrega el nuevo (DEC-084), sin compensación. Si falla entre los dos pasos, el usuario queda sin rol y el error es reintentable.
+  - `ActualizarNombre`: `AdminUpdateUserAttributes` solo con `name` (DEC-139 #5).
+- Cognito no acepta el `sub` como `Username` en un pool sin alias: todas las Admin* responden `UserNotFoundException` (medido). Cada operación sobre un usuario existente resuelve el `Username` con `ListUsers` y el filtro `sub = "<sub>"`; el `sub` se valida como UUID antes de armar el filtro. Cuesta una llamada más por operación.
+- Todo error de Cognito en la administración es `ErrProveedorNoDisponible`, como en Keycloak.
+- `cmd/alta-asistida`: primer acceso asistido (DEC-188 #3, temporal hasta DEC-076). Fija una temporal nueva, pide la contraseña sin eco, recorre `NEW_PASSWORD_REQUIRED` → `MFA_SETUP` → `AssociateSoftwareToken` → `VerifySoftwareToken`, marca el TOTP como preferido y responde `MFA_SETUP` con un `sesion_id` desechable. Después revoca la sesión que resulta. No imprime contraseñas ni tokens. Uso en el README.
+- Con el MFA del pool en `ON`, un TOTP verificado no aparece en `UserMFASettingList` (medido). La herramienta lo marca con `AdminSetUserMFAPreference`, y así una segunda corrida se detiene sin cambiar la contraseña.
+- `golang.org/x/term` pasa a dependencia directa (ya estaba en el grafo, por `testcontainers`).
+- Pruebas: unitarias con un cliente falso (orden quitar-agregar, idempotencia de `CrearUsuario`, clasificación, resolución `sub` → `Username`, contraseña temporal, URI `otpauth://`). Integración `-tags integration` contra el pool desechable de E4-T8: la suite de administración de `idptest`, el estado real de cada operación y la herramienta de punta a punta con el código TOTP generado. Los usuarios `it-admin-…` se borran al final.
+
+**Archivos:** `go.mod`, `idp_keycloak.go`, `idp_keycloak_test.go`, `README.md`, `cmd/alta-asistida/main.go`, `internal/idp/port.go`, `internal/idp/cognito/cognito.go`, `internal/idp/internal/cognito/{adapter.go,admin.go,altaasistida.go,classify.go,config.go,adapter_test.go,admin_test.go,integration_admin_test.go}`.
+
 ## 2026-12-23 — Adaptador `IdentityProvider` de Cognito (E4-T10, DEC-188)
 
 **Para quién:** `pf-svc-core`, que en `argos-dev` no arranca con `IDENTIDAD_IDP=cognito` (`valor no aceptado`). Con este cambio `identidad` acepta `cognito`; falta que `core` lo seleccione en `cmd/core/idp.go` y suba su pin.
