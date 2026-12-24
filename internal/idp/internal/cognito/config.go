@@ -4,7 +4,8 @@
 // internal/archtest.
 //
 // Las llamadas son de servidor (AdminInitiateAuth, AdminRespondToAuthChallenge,
-// AdminRevokeUserSession, AdminUpdateUserAttributes) firmadas con las
+// AdminRevokeUserSession, AdminUpdateUserAttributes y, para IdpAdmin, las Admin*
+// de usuarios y grupos más ListUsers, E4-T11) firmadas con las
 // credenciales de la cadena por omisión del SDK: en ECS, el rol de la tarea de
 // `core` (DEC-188 #5). El navegador nunca habla con Cognito.
 package cognito
