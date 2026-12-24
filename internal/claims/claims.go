@@ -12,8 +12,8 @@
 // Nota de empaquetado: en producción esta composición es un ARTEFACTO que corre
 // en el IdP (mapper o extensión, ADR 32 §4), no en nuestro proceso, y se
 // versiona con este módulo (identidad.md (k)). Aquí vive como función pura para
-// poder probarla y versionarla; la envoltura que la expone al IdP elegido queda
-// EN ESPERA de ADR 32.
+// poder probarla y versionarla. Con Cognito, la envoltura es el trigger de
+// pre-generación de token (internal/pretoken, E4-T9).
 package claims
 
 import (

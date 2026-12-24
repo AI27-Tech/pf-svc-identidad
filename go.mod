@@ -14,6 +14,7 @@ go 1.27
 require (
 	github.com/AI27-Tech/pf-pkg-contracts/packages/api-client-go v0.1.0-tracer.46
 	github.com/AI27-Tech/pf-pkg-platform-go v0.1.9
+	github.com/aws/aws-lambda-go v1.55.1
 	github.com/aws/aws-sdk-go-v2 v1.51.2
 	github.com/aws/aws-sdk-go-v2/config v1.34.3
 	github.com/aws/aws-sdk-go-v2/service/cognitoidentityprovider v1.83.0
