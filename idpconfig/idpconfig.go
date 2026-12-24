@@ -1,5 +1,5 @@
 // Package idpconfig arma la configuración del proveedor de identidad desde el
-// entorno (variables IDENTIDAD_IDP / IDENTIDAD_KEYCLOAK_*), de forma reutilizable
+// entorno (variables IDENTIDAD_IDP / IDENTIDAD_KEYCLOAK_* / IDENTIDAD_COGNITO_*), de forma reutilizable
 // por CUALQUIER raíz de composición: el cmd/api standalone de este módulo y el
 // deployable `core`.
 //
@@ -31,19 +31,23 @@ const (
 	Memory Seleccion = "memory"
 	// Keycloak selecciona el adaptador del IdP real.
 	Keycloak Seleccion = "keycloak"
+	// Cognito selecciona el adaptador de Amazon Cognito (E4-T10).
+	Cognito Seleccion = "cognito"
 )
 
 // Config es el resultado de resolver el proveedor desde el entorno: la selección
-// y, cuando es Keycloak, la configuración ya armada del adaptador.
+// y la configuración ya armada del adaptador elegido.
 type Config struct {
 	Seleccion Seleccion
 	Keycloak  identidad.IDPKeycloakConfig
+	Cognito   identidad.IDPCognitoConfig
 }
 
 // Cargar resuelve el proveedor de identidad desde el entorno. Reglas (R9.2,
 // R9.3, R9.6):
 //   - IDENTIDAD_IDP ausente, vacío o "memory" → doble en memoria.
 //   - "keycloak" → arma la config desde IDENTIDAD_KEYCLOAK_*.
+//   - "cognito" → arma la config desde IDENTIDAD_COGNITO_*.
 //   - cualquier otro valor → error que nombra la variable y los valores
 //     aceptados, sin repetir el valor recibido.
 //
@@ -61,9 +65,61 @@ func Cargar(lookup func(string) (string, bool), readFile func(string) ([]byte, e
 			return Config{}, err
 		}
 		return Config{Seleccion: Keycloak, Keycloak: cfg}, nil
+	case Cognito:
+		cfg, err := cargarCognito(lookup)
+		if err != nil {
+			return Config{}, err
+		}
+		return Config{Seleccion: Cognito, Cognito: cfg}, nil
 	default:
-		return Config{}, fmt.Errorf("IDENTIDAD_IDP: valor no aceptado; valores aceptados: %s, %s", Memory, Keycloak)
+		return Config{}, fmt.Errorf("IDENTIDAD_IDP: valor no aceptado; valores aceptados: %s, %s, %s", Memory, Keycloak, Cognito)
 	}
+}
+
+// cargarCognito arma la Config del adaptador de Cognito desde las variables
+// IDENTIDAD_COGNITO_*. Junta todas las faltantes en un solo error, sin valores.
+// REGION es opcional: vacía, el adaptador toma la de la configuración de AWS.
+// No hay variable de secreto de cliente: el cliente de servidor no lo tiene
+// (E4-T8) y Refresh no podría calcular el SECRET_HASH (ver cognito.Config).
+// Las credenciales de AWS no van aquí: salen de la cadena del SDK (rol de la tarea).
+func cargarCognito(lookup func(string) (string, bool)) (identidad.IDPCognitoConfig, error) {
+	var faltantes, conflictos []string
+	req := func(nombre string) string {
+		v, _ := lookup(nombre)
+		if v == "" {
+			faltantes = append(faltantes, nombre)
+		}
+		return v
+	}
+
+	userPoolID := req("IDENTIDAD_COGNITO_USER_POOL_ID")
+	clientID := req("IDENTIDAD_COGNITO_CLIENT_ID")
+	region, _ := lookup("IDENTIDAD_COGNITO_REGION")
+
+	var timeout time.Duration
+	if v := req("IDENTIDAD_COGNITO_TIMEOUT"); v != "" {
+		if d, err := time.ParseDuration(v); err != nil || d <= 0 {
+			conflictos = append(conflictos, "IDENTIDAD_COGNITO_TIMEOUT no es una duración válida")
+		} else {
+			timeout = d
+		}
+	}
+
+	if len(faltantes) > 0 || len(conflictos) > 0 {
+		var partes []string
+		if len(faltantes) > 0 {
+			partes = append(partes, "faltan "+strings.Join(faltantes, ", "))
+		}
+		partes = append(partes, conflictos...)
+		return identidad.IDPCognitoConfig{}, fmt.Errorf("configuración de Cognito inválida: %s", strings.Join(partes, "; "))
+	}
+
+	return identidad.IDPCognitoConfig{
+		UserPoolID: userPoolID,
+		ClientID:   clientID,
+		Region:     region,
+		Timeout:    timeout,
+	}, nil
 }
 
 // cargarKeycloak arma la Config del adaptador desde las variables
