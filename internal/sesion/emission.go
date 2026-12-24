@@ -17,6 +17,7 @@ import (
 	"context"
 	stderrors "errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -96,6 +97,8 @@ func (e *emissionSteps) Register(ctx context.Context, r SesionRecord) error {
 		return err
 	}
 
+	e.linkSesion(ctx, r)
+
 	for i, id := range previas {
 		e.s.bestEffortCache.invalidate(ctx, id)
 		// Best-effort: la fila ya está revocada y el refresco la rechaza (A-4), así
@@ -105,6 +108,21 @@ func (e *emissionSteps) Register(ctx context.Context, r SesionRecord) error {
 		}
 	}
 	return nil
+}
+
+// linkSesion deja el `sesion_id` de la fila recién registrada guardado en el IdP,
+// si el adaptador lo necesita (idp.SesionLinker; hoy solo Cognito, DEC-188 #1).
+// Corre tras el commit, que es el "completar la fila" de DEC-085 paso 3. Es
+// best-effort: si falla, el refresco trae el `sesion_id` anterior, ya revocado,
+// y el token se rechaza (falla cerrado, DEC-188 #1); el login no se tumba.
+func (e *emissionSteps) linkSesion(ctx context.Context, r SesionRecord) {
+	l, ok := e.s.idp.(idp.SesionLinker)
+	if !ok || r.IdpSessionID == "" {
+		return
+	}
+	if err := l.LinkSesion(ctx, r.IdpSessionID, r.SesionID); err != nil {
+		slog.WarnContext(ctx, "sesion: no se pudo guardar el sesion_id en el IdP; el próximo refresco se rechazará", "error", err)
+	}
 }
 
 // Compensate termina en el IdP la sesión de un token que no se pudo registrar

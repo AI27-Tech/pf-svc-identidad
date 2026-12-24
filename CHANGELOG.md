@@ -1,5 +1,30 @@
 # CHANGELOG
 
+## 2026-12-23 — Adaptador `IdentityProvider` de Cognito (E4-T10, DEC-188)
+
+**Para quién:** `pf-svc-core`, que en `argos-dev` no arranca con `IDENTIDAD_IDP=cognito` (`valor no aceptado`). Con este cambio `identidad` acepta `cognito`; falta que `core` lo seleccione en `cmd/core/idp.go` y suba su pin.
+
+**Cambios:**
+- `internal/idp/internal/cognito` (implementación) y `internal/idp/cognito` (fachada), con el mismo patrón que `kc` y `keycloak`. Puerta pública para `core`: `identidad.NewIDPCognito`, `identidad.ProbeIDPCognito` e `identidad.IDPCognitoConfig`.
+- `Issue`: `AdminInitiateAuth` con `ADMIN_USER_PASSWORD_AUTH`, que debe pedir `SOFTWARE_TOKEN_MFA`, y `AdminRespondToAuthChallenge` con el código y `ClientMetadata={sesion_id}` (DEC-083 #1, DEC-188 #1). Cualquier otro reto, o una emisión sin reto, es `ErrCredencialInvalida`, con el reto en el log y sin datos del usuario (el primer acceso es E4-T11).
+- `IdpSessionID` opaco `<username>:<sid>`, con el `sid` y el `username` leídos del access token sin verificar firma (llega de Cognito por TLS en una llamada firmada; la verificación es de cada consumidor). Se parte en el último `:` y se valida el `sid` (28 minúsculas y dígitos). Sin `sid` (seguimiento de sesiones apagado) no se entrega token: `ErrProveedorNoDisponible`.
+- `Refresh`: `REFRESH_TOKEN_AUTH`; devuelve el mismo refresh token, porque Cognito no lo rota.
+- `Revoke`: `AdminRevokeUserSession(Username, SessionId)`. `ResourceNotFoundException` y `UserNotFoundException` cuentan como éxito (idempotente). Un `idp_session_id` que no es de Cognito (p. ej. de Keycloak) también es éxito, con aviso en el log.
+- Clasificación de errores en tabla por operación, con lo medido en el spike de E4-T8.
+- Sonda `/ready/idp` (`idp:cognito`) contra el documento OIDC público del pool y telemetría `ai27_idp_duracion_segundos` con `dependencia=cognito`.
+- Puerto: interfaz opcional `idp.SesionLinker`. Cognito la implementa con `AdminUpdateUserAttributes` sobre `custom:sesion_id`; Keycloak no. `sesion` la llama después de comprometer la fila en `Register` (DEC-085 paso 3). Si falla, se registra en el log y el login sigue: el refresco traería el `sesion_id` anterior y se rechaza (falla cerrado, DEC-188 #1).
+- `idpconfig`: `IDENTIDAD_IDP=cognito` con `IDENTIDAD_COGNITO_USER_POOL_ID`, `IDENTIDAD_COGNITO_CLIENT_ID`, `IDENTIDAD_COGNITO_TIMEOUT` y `IDENTIDAD_COGNITO_REGION` (opcional). Nombra todas las faltantes sin valores. El mensaje de valores aceptados ahora es `memory, keycloak, cognito`. No hay variable de secreto de cliente: el cliente no tiene secreto y `Refresh` no podría calcular el `SECRET_HASH`.
+- `cmd/api` acepta `cognito`. Credenciales de AWS por la cadena por omisión del SDK (rol de la tarea en ECS).
+- `archtest`: el SDK de AWS v2 (y `smithy-go`) solo se permite en `internal/idp/internal/cognito`; el v1 sigue prohibido.
+- Dependencias nuevas: `aws-sdk-go-v2` v1.51.2, `config` v1.34.3, `service/cognitoidentityprovider` v1.83.0 y `smithy-go` v1.32.1.
+- Pruebas: clasificación, `IdpSessionID`, llamadas armadas con un cliente falso, sonda, `idpconfig`, `LinkSesion` (unitaria y contra Postgres). Integración `-tags integration` contra un user pool real, con datos en `IDENTIDAD_COGNITO_IT_*`; se omite si faltan.
+
+**Archivos:** `go.mod`, `go.sum`, `idp_cognito.go`, `idpconfig/idpconfig.go`, `cmd/api/config.go`, `cmd/api/main.go`, `cmd/api/config_test.go`, `internal/idp/port.go`, `internal/idp/internal/doc.go`, `internal/idp/cognito/cognito.go`, `internal/idp/internal/cognito/*`, `internal/sesion/emission.go`, `internal/sesion/link_test.go`, `internal/sesion/link_integration_test.go`, `internal/archtest/*`.
+
+**Ajuste tras la revisión semántica** (`.scratch/semantic-review/identidad-57-58.md` del workspace, hallazgo 2): `UserLambdaValidationException`, el rechazo deliberado del trigger `pretoken`, se clasifica como credencial inválida en la emisión y como refresh inválido en el refresco. Antes caía en proveedor no disponible y `identidad` respondía 503, así que el frontend no regresaba al login. Las fallas de la Lambda (`UnexpectedLambdaException`, `InvalidLambdaResponseException`) siguen como proveedor no disponible.
+
+**Seguimiento (hallazgo 4, no bloqueante):** `LinkSesion` corre después del commit y fuera del candado del sujeto. Con dos logins simultáneos del mismo sujeto, el atributo puede quedar con el `sesion_id` revocado. Falla cerrado (el refresco de la sesión viva da 401 y el usuario vuelve a entrar) y no permite escapar de la revocación. Moverlo dentro de la transacción mantendría abierta la transacción durante una llamada a Cognito.
+
 ## 2026-11-20 — `idp_subject` en los eventos de gobierno (tracer.46, DEC-148 #59)
 
 **Para quién:** `pf-svc-mensajeria`, que resuelve al sujeto por el `sub` del token y con esto puede habilitar la transferencia de conversación (mensajeria #68).

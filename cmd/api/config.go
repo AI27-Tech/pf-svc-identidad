@@ -11,6 +11,7 @@ type seleccionIDP = idpconfig.Seleccion
 const (
 	idpMemory   = idpconfig.Memory
 	idpKeycloak = idpconfig.Keycloak
+	idpCognito  = idpconfig.Cognito
 )
 
 // configIDP es el resultado de resolver el proveedor desde el entorno. Alias del
