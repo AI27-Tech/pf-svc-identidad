@@ -23,6 +23,8 @@
 
 **Ajuste tras la revisión semántica** (`.scratch/semantic-review/identidad-57-58.md` del workspace, hallazgo 2): `UserLambdaValidationException`, el rechazo deliberado del trigger `pretoken`, se clasifica como credencial inválida en la emisión y como refresh inválido en el refresco. Antes caía en proveedor no disponible y `identidad` respondía 503, así que el frontend no regresaba al login. Las fallas de la Lambda (`UnexpectedLambdaException`, `InvalidLambdaResponseException`) siguen como proveedor no disponible.
 
+**Refresco atado a la sesión del IdP (hallazgo 5):** si el `sesion_id` del token apunta a una fila cuyo `idp_session_id` no es el de la sesión que refresca, el refresco responde 401 y no extiende la fila. Solo se compara cuando la fila y el token traen valor (`internal/sesion/refresh.go`, prueba `TestRefrescoRechazaSidDeOtraSesion` contra Postgres).
+
 **Seguimiento (hallazgo 4, no bloqueante):** `LinkSesion` corre después del commit y fuera del candado del sujeto. Con dos logins simultáneos del mismo sujeto, el atributo puede quedar con el `sesion_id` revocado. Falla cerrado (el refresco de la sesión viva da 401 y el usuario vuelve a entrar) y no permite escapar de la revocación. Moverlo dentro de la transacción mantendría abierta la transacción durante una llamada a Cognito.
 
 ## 2026-11-20 — `idp_subject` en los eventos de gobierno (tracer.46, DEC-148 #59)
