@@ -28,6 +28,7 @@ import (
 
 	identidad "github.com/AI27-Tech/pf-svc-identidad"
 	"github.com/AI27-Tech/pf-svc-identidad/internal/idp"
+	"github.com/AI27-Tech/pf-svc-identidad/internal/idp/cognito"
 	"github.com/AI27-Tech/pf-svc-identidad/internal/idp/keycloak"
 	"github.com/AI27-Tech/pf-svc-identidad/internal/idp/memory"
 	"github.com/AI27-Tech/pf-svc-identidad/internal/sesion"
@@ -131,12 +132,12 @@ func run() error {
 		regCache.SetReady(true)
 	}
 
-	// Con Keycloak, un registro aparte en /ready/idp con el check idp:keycloak
-	// (A-12 opción 1): su caída no bloquea /ready, y el proceso arranca aunque
-	// Keycloak no sea alcanzable.
+	// Con un IdP real, un registro aparte en /ready/idp con el check
+	// idp:<proveedor> (A-12 opción 1): su caída no bloquea /ready, y el proceso
+	// arranca aunque el IdP no sea alcanzable.
 	if probeIDP != nil {
 		regIDP := health.NewRegistry()
-		regIDP.RegisterCheck("idp:keycloak", health.CheckFunc(probeIDP))
+		regIDP.RegisterCheck("idp:"+string(cfgIDP.Seleccion), health.CheckFunc(probeIDP))
 		mux.Handle("/ready/idp", health.ReadinessHandler(regIDP))
 		regIDP.SetReady(true)
 	}
@@ -174,10 +175,20 @@ func run() error {
 }
 
 // construirIDP crea el proveedor de identidad a partir de la configuración ya
-// resuelta. Para Keycloak devuelve también la función de alcanzabilidad que se
-// monta en /ready/idp; para el doble en memoria, el probe es nil.
+// resuelta. Para un IdP real devuelve también la función de alcanzabilidad que
+// se monta en /ready/idp; para el doble en memoria, el probe es nil.
 func construirIDP(cfg configIDP) (idp.IdentityProvider, func(context.Context) error, error) {
 	switch cfg.Seleccion {
+	case idpCognito:
+		prov, err := cognito.New(cfg.Cognito)
+		if err != nil {
+			return nil, nil, err
+		}
+		probe, err := cognito.Probe(cfg.Cognito)
+		if err != nil {
+			return nil, nil, err
+		}
+		return prov, probe, nil
 	case idpKeycloak:
 		prov, err := keycloak.New(cfg.Keycloak)
 		if err != nil {

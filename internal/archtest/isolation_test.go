@@ -81,8 +81,8 @@ func violationsConImportsDePrueba(pkg Package) []string {
 		if !isImplementation && hasAnyPrefix(imp, ListaDeBibliotecasIdP) {
 			viols = append(viols, pkg.ImportPath+" importa "+imp+" (prohibido fuera de internal/idp/internal)")
 		}
-		if hasAnyPrefix(imp, append(PrefijosAWSV1, PrefijosAWSV2...)) {
-			viols = append(viols, pkg.ImportPath+" importa "+imp+" (prohibido en cualquier paquete en V1)")
+		if awsProhibido(pkg.ImportPath, imp) {
+			viols = append(viols, pkg.ImportPath+" importa "+imp+" (AWS prohibido fuera de internal/idp/internal/cognito)")
 		}
 	}
 

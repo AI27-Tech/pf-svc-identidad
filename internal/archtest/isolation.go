@@ -23,12 +23,26 @@ var (
 	// PrefijosAWSV2 son los prefijos de AWS SDK v2.
 	PrefijosAWSV2 = []string{
 		"github.com/aws/aws-sdk-go-v2",
+		"github.com/aws/smithy-go", // runtime del SDK v2 (tipos de error)
 	}
 
 	// PrefijoDImplementacionIdP es el prefijo permitido donde viven los
 	// adaptadores concretos del IdP.
 	PrefijoDImplementacionIdP = "github.com/AI27-Tech/pf-svc-identidad/internal/idp/internal"
+
+	// PrefijoImplementacionCognito es el ÚNICO paquete que puede importar el SDK
+	// de AWS v2: el adaptador de Cognito (E4-T10, DEC-188).
+	PrefijoImplementacionCognito = "github.com/AI27-Tech/pf-svc-identidad/internal/idp/internal/cognito"
 )
+
+// awsProhibido dice si el import de AWS viola la Regla B en el paquete pkg: el
+// SDK v1 está prohibido en todo el módulo; el v2, fuera del adaptador de Cognito.
+func awsProhibido(pkg, imp string) bool {
+	if hasAnyPrefix(imp, PrefijosAWSV1) && !hasAnyPrefix(imp, PrefijosAWSV2) {
+		return true
+	}
+	return hasAnyPrefix(imp, PrefijosAWSV2) && !hasPrefix(pkg, PrefijoImplementacionCognito)
+}
 
 // violations retorna un slice de mensajes de violación detectadas. El argumento
 // pkg es el nombre de un paquete (p. ej. "github.com/AI27-Tech/pf-svc-identidad/cmd/api"),
@@ -36,7 +50,8 @@ var (
 //
 // La regla es:
 //   - Regla A: Cualquier import de ListaDeBibliotecasIdP fuera de PrefijoDImplementacionIdP es violación.
-//   - Regla B: Cualquier import de PrefijosAWSV1 o PrefijosAWSV2 en cualquier paquete es violación.
+//   - Regla B: el SDK de AWS v1 está prohibido en todo el módulo, y el v2 fuera
+//     de PrefijoImplementacionCognito (E4-T10; antes, V1 sin AWS por DEC-062).
 //   - Regla E (E4-T3 tarea 5.2): sesiontest solo puede ser importado desde pruebas; ningun
 //     paquete productivo puede importarlo. sesiontest contiene soporte de pruebas
 //     (dobles, propuestas de Kiro) que es SCAFFOLD hasta que sus opciones sean aprobadas.
@@ -52,9 +67,9 @@ func violations(pkg string, imports []string) []string {
 			viols = append(viols, pkg+" importa "+imp+" (prohibido fuera de internal/idp/internal)")
 		}
 
-		// Regla B: AWS en cualquier lado
-		if hasAnyPrefix(imp, append(PrefijosAWSV1, PrefijosAWSV2...)) {
-			viols = append(viols, pkg+" importa "+imp+" (prohibido en cualquier paquete en V1)")
+		// Regla B: AWS solo en el adaptador de Cognito
+		if awsProhibido(pkg, imp) {
+			viols = append(viols, pkg+" importa "+imp+" (AWS prohibido fuera de internal/idp/internal/cognito)")
 		}
 
 		// Regla E: sesiontest solo para pruebas (no productivo)
