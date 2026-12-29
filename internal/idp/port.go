@@ -10,7 +10,9 @@
 // la fachada pública en `keycloak`, que la raíz de composición importa para
 // construirlo. El subpaquete `memory` ofrece un doble para desarrollo y la
 // suite de contrato (`idptest`) define el comportamiento que ambas
-// implementaciones deben cumplir.
+// implementaciones deben cumplir. Desde E4-T10 hay además un adaptador de
+// Amazon Cognito (`internal/cognito`, fachada `cognito`), para V2 sobre AWS
+// (DEC-147, DEC-188).
 package idp
 
 import (
@@ -113,6 +115,22 @@ type IdentityProvider interface {
 	// el consumidor que solo emite/revoca no dependa de la administración.
 }
 
+// SesionLinker es una capacidad OPCIONAL del adaptador: dejar guardado en el IdP
+// el `sesion_id` de AI27 de la sesión viva, para que el IdP lo vuelva a poner en
+// el token en cada refresco. La necesita Cognito, cuyo trigger no recibe el
+// `sesion_id` en el refresco y lo lee del atributo `custom:sesion_id` del
+// usuario (DEC-188 #1). Keycloak no la implementa: su nota de sesión ya
+// conserva el valor (DEC-083 #1).
+//
+// La llama `identidad` después de registrar la fila de `sesion` (DEC-085, paso
+// 3). Si falla, el refresco trae el `sesion_id` anterior, que ya está revocado,
+// y el token se rechaza: falla cerrado (DEC-188 #1).
+type SesionLinker interface {
+	// LinkSesion asocia el `sesionID` de AI27 a la sesión `idpSessionID` del IdP.
+	// Es idempotente.
+	LinkSesion(ctx context.Context, idpSessionID, sesionID string) error
+}
+
 // IdpAdmin administra usuarios y grupos en el IdP: es la superficie que el
 // gobierno de identidad (E4-T6) necesita y que E4-T1 difirió a esta historia
 // (A-5 de su spec). Vive junto al puerto del IdP porque es parte del mismo
@@ -121,8 +139,10 @@ type IdentityProvider interface {
 //
 // Usa una cuenta de servicio SEPARADA de la que revoca sesiones (C4/G-4,
 // DEC-073): la de revocación no tiene permiso de administrar usuarios y no se
-// amplía. El adaptador real de Keycloak y el doble en memoria implementan esta
-// interfaz y ambos cumplen la suite de contrato idptest.
+// amplía. En Cognito los dos permisos son del mismo rol de la tarea (DEC-188
+// #5), una separación más débil que se revisa antes de `prod`. Los adaptadores
+// de Keycloak y Cognito y el doble en memoria implementan esta interfaz y
+// cumplen la suite de contrato idptest.
 type IdpAdmin interface {
 	// CrearUsuario da de alta al usuario con su atributo de tenant (inmutable
 	// por el propio usuario, E4-T1) y lo coloca en el grupo del rol inicial.

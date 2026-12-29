@@ -55,6 +55,7 @@ Las cuatro piezas de `00-indice.md`:
 identidad.go            New, Routes, Workers, Consultas
 ports.go                vacío: identidad es hoja, sin aristas salientes
 cmd/api/                arranque standalone (I5): /health, /ready
+cmd/pretoken/           Lambda del trigger de pre-generación de token de Cognito (E4-T9)
 migrations/identidad/   0001_init.sql (esquema identidad, rol svc_identidad, tablas)
 internal/
   idp/                  puerto IdentityProvider — ÚNICO punto que conoce al proveedor
@@ -64,6 +65,7 @@ internal/
     internal/kc/        adaptador real contra Keycloak (OIDC, telemetría, probe)
   autorizacion/         nueve roles, dos dimensiones de alcance, derivación de Audiencia
   claims/               composición de claims (función pura; emisión Y refresco)
+  pretoken/             evento V2_0 de Cognito → claims y scopes de AI27 (función pura)
   sesion/               ciclo de vida de sesión; revocación en dos pasos (ADR 26)
   gobierno/             /sujetos y /roles — BRECHA contractual, puerto vacío
   http/                 handlers de las cinco operaciones de sesiones
@@ -141,6 +143,79 @@ Con Keycloak, el arranque loguea `proveedor de identidad: keycloak` y expone un
 check de alcanzabilidad en `/ready/idp` (registro aparte: su caída no bloquea
 `/ready`, que conserva `postgres:svc_identidad` como único check). El proceso
 arranca aunque Keycloak no sea alcanzable.
+
+### Primer acceso asistido en Cognito (`cmd/alta-asistida`)
+
+Temporal hasta DEC-076 (DEC-188 #3). Un administrador la corre en su
+terminal, **con el usuario presente**, después de darlo de alta en el panel. El
+alta (`CrearUsuario`) deja al usuario con una contraseña temporal que nadie
+conoce; la herramienta la reemplaza.
+
+```sh
+eval "$(aws configure export-credentials --profile <perfil-admin> --format env)"
+IDENTIDAD_IDP=cognito \
+IDENTIDAD_COGNITO_USER_POOL_ID=<pool> IDENTIDAD_COGNITO_CLIENT_ID=<cliente> \
+IDENTIDAD_COGNITO_REGION=us-east-1 IDENTIDAD_COGNITO_TIMEOUT=10s \
+go run ./cmd/alta-asistida <usuario>
+```
+
+Qué pasa:
+
+1. Revisa que el usuario exista, esté habilitado y no tenga TOTP. Si ya lo
+   tiene, se detiene sin cambiar nada.
+2. Fija una contraseña temporal nueva y pide la contraseña del usuario dos
+   veces, sin eco.
+3. Muestra el secreto TOTP y la URI `otpauth://` para la app autenticadora (no
+   hay QR en terminal: se captura el secreto a mano o se genera el QR con la
+   URI). El reto de Cognito vence en unos 3 minutos.
+4. Pide el primer código, lo verifica y revoca la sesión que resulta: la
+   herramienta no deja sesiones vivas.
+
+No imprime contraseñas ni tokens; el secreto TOTP solo sale en la pantalla. Si
+algo falla a medias (código mal tecleado, reto vencido), se vuelve a correr.
+Pide una terminal: no acepta la contraseña por tubería.
+
+Permisos de AWS de quien la corre, sobre el ARN del pool:
+`cognito-idp:AdminGetUser`, `AdminSetUserPassword`, `AdminInitiateAuth`,
+`AdminRespondToAuthChallenge`, `AdminSetUserMFAPreference` y
+`AdminRevokeUserSession`. `AssociateSoftwareToken` y `VerifySoftwareToken` se
+autorizan con la sesión del reto, no con IAM.
+
+Las pruebas de integración de la administración y de esta herramienta corren
+contra un pool desechable con `IDENTIDAD_COGNITO_IT_USER_POOL_ID`,
+`IDENTIDAD_COGNITO_IT_CLIENT_ID` e `IDENTIDAD_COGNITO_IT_REGION`; crean usuarios
+`it-admin-…` y los borran al final:
+
+```sh
+go test -tags integration -run 'Admin|AltaAsistida' ./internal/idp/internal/cognito/
+
+## Trigger de pre-generación de token de Cognito (`cmd/pretoken`, E4-T9)
+
+Binario de Lambda que compone los claims de AI27 en el access token de Cognito,
+en la emisión y en cada refresco (ADR 16, DEC-188 #1). La lógica es la función
+pura `internal/pretoken.Componer`; `cmd/pretoken` solo la envuelve y escribe una
+línea de log JSON por invocación (`triggerSource`, `resultado`, `motivo`,
+`latencia_ms`).
+
+- Evento `V2_0`. Atiende `TokenGeneration_Authentication`,
+  `TokenGeneration_RefreshTokens` y `TokenGeneration_NewPasswordChallenge`;
+  cualquier otro origen falla y Cognito no emite token.
+- Access token: `tenant_id` (de `custom:tenant_id`), `rol` (el único grupo de
+  rol), `audiencia` (derivada del rol), `sesion_id` (de `clientMetadata` en la
+  emisión, de `custom:sesion_id` en el refresco) y `aud` (el `clientId`).
+  Agrega el *scope* `ai27/portal` o `ai27/interno` según la `Audiencia` y
+  suprime `aws.cognito.signin.user.admin`. El ID token no cambia.
+- Falla cerrado sin `tenant_id`, sin `sesion_id` o con cero o más de un grupo de
+  rol (DEC-084 pendiente).
+
+Runtime propuesto: `provided.al2023` sobre `arm64`, handler `bootstrap`
+(por confirmar con Infraestructura). Compilación del artefacto:
+
+```sh
+GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+  go build -tags lambda.norpc -trimpath -ldflags='-s -w' -o bootstrap ./cmd/pretoken
+zip pretoken.zip bootstrap
+```
 
 ## Convenciones
 
