@@ -34,7 +34,7 @@ func TestRefrescoRechazaTenantInactivo(t *testing.T) {
 	ejecutar(fmt.Sprintf(`INSERT INTO identidad.tenant (id, nombre, tipo) VALUES ('%s','Activa SA','cliente'), ('%s','Baja SA','cliente')`, tenantActivo, tenantInactivo))
 	ejecutar(fmt.Sprintf(`UPDATE identidad.tenant SET activa = false WHERE id = '%s'`, tenantInactivo))
 	ejecutar(fmt.Sprintf(`INSERT INTO identidad.sujeto (id, idp_subject, tenant_id) VALUES ('%s','sub-a','%s'), ('%s','sub-b','%s')`, sujetoActivo, tenantActivo, sujetoInactivo, tenantInactivo))
-	ejecutar(fmt.Sprintf(`INSERT INTO identidad.sesion (sesion_id, sujeto_id, expira_en, idp_session_id) VALUES ('%s','%s', now() + interval '1 hour','idp-a'), ('%s','%s', now() + interval '1 hour','idp-b')`, sesionActiva, sujetoActivo, sesionInactiva, sujetoInactivo))
+	ejecutar(fmt.Sprintf(`INSERT INTO identidad.sesion (sesion_id, sujeto_id, expira_en, idp_session_id) VALUES ('%s','%s', now() + interval '1 hour','idp-%s'), ('%s','%s', now() + interval '1 hour','idp-%s')`, sesionActiva, sujetoActivo, sesionActiva, sesionInactiva, sujetoInactivo, sesionInactiva))
 
 	prov := &idpRefrescador{expira: time.Now().Add(time.Hour).UTC()}
 	svc := sesion.NewServicio(prov, pool, outbox.NewPublisher(), nil,

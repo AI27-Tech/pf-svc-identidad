@@ -32,3 +32,15 @@ func TestIDPAdminDe(t *testing.T) {
 		t.Error("un proveedor nil no debe producir administración")
 	}
 }
+
+// TestIDPAdminDeCognito: con Cognito la raíz cablea Deps.IDPAdmin igual que con
+// Keycloak (E4-T11). New no hace llamadas de red.
+func TestIDPAdminDeCognito(t *testing.T) {
+	p, err := NewIDPCognito(IDPCognitoConfig{UserPoolID: "us-east-1_pool", ClientID: "cliente", Region: "us-east-1", Timeout: time.Second})
+	if err != nil {
+		t.Fatalf("NewIDPCognito: %v", err)
+	}
+	if IDPAdminDe(p) == nil {
+		t.Error("el adaptador de Cognito debe exponer su administración (IdpAdmin)")
+	}
+}

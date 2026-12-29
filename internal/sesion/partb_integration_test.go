@@ -131,7 +131,7 @@ func TestRefrescoRechazaSesionRevocada(t *testing.T) {
 	sesionRevocada := "44444444-4444-4444-4444-444444444444"
 	ejecutar(fmt.Sprintf(`INSERT INTO identidad.tenant (id, nombre, tipo) VALUES ('%s','AI27','interno')`, tenantID))
 	ejecutar(fmt.Sprintf(`INSERT INTO identidad.sujeto (id, idp_subject, tenant_id) VALUES ('%s','idp-sub-1','%s')`, sujetoID, tenantID))
-	ejecutar(fmt.Sprintf(`INSERT INTO identidad.sesion (sesion_id, sujeto_id, expira_en, idp_session_id) VALUES ('%s','%s', now() + interval '1 hour','idp-viva')`, sesionViva, sujetoID))
+	ejecutar(fmt.Sprintf(`INSERT INTO identidad.sesion (sesion_id, sujeto_id, expira_en, idp_session_id) VALUES ('%s','%s', now() + interval '1 hour','idp-%s')`, sesionViva, sujetoID, sesionViva))
 	ejecutar(fmt.Sprintf(`INSERT INTO identidad.sesion (sesion_id, sujeto_id, expira_en, revocada_en, idp_session_id) VALUES ('%s','%s', now() + interval '1 hour', now(),'idp-revocada')`, sesionRevocada, sujetoID))
 
 	// El IdP de refresco devuelve un token con expiración extendida; el claim
@@ -176,6 +176,47 @@ func TestRefrescoRechazaSesionRevocada(t *testing.T) {
 	}
 	if expiraFila.Before(expiraNueva.Add(-time.Second)) {
 		t.Errorf("expira_en no se actualizó: fila=%v, esperada≈%v", expiraFila, expiraNueva)
+	}
+}
+
+// TestRefrescoRechazaSidDeOtraSesion verifica que el refresco no extiende una
+// fila cuyo idp_session_id no es el de la sesión del IdP que refresca: si el
+// sesion_id del token (en Cognito, el atributo custom:sesion_id) apunta a otra
+// sesión viva, se responde 401 y la fila no cambia (revisión del PR #58, #5).
+func TestRefrescoRechazaSidDeOtraSesion(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	pool, cerrar, ejecutar := prepararEsquema(t, ctx)
+	defer cerrar()
+
+	tenantID := "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	sujetoID := "11111111-1111-1111-1111-111111111111"
+	sesionB := "55555555-5555-5555-5555-555555555555"
+	ejecutar(fmt.Sprintf(`INSERT INTO identidad.tenant (id, nombre, tipo) VALUES ('%s','AI27','interno')`, tenantID))
+	ejecutar(fmt.Sprintf(`INSERT INTO identidad.sujeto (id, idp_subject, tenant_id) VALUES ('%s','idp-sub-1','%s')`, sujetoID, tenantID))
+	ejecutar(fmt.Sprintf(`INSERT INTO identidad.sesion (sesion_id, sujeto_id, expira_en, idp_session_id) VALUES ('%s','%s', now() + interval '1 hour','idp-sesion-B')`, sesionB, sujetoID))
+
+	// El IdP refresca la sesión A, pero su token trae el sesion_id de B.
+	prov := &idpRefrescador{expira: time.Now().Add(3 * time.Hour).UTC(), sesionIDObjetivo: sesionB}
+	svc := sesion.NewServicio(prov, pool, outbox.NewPublisher(), nil,
+		sesion.WithExpiryPolicy(sesion.NewExpiryAtRefresh()),
+		sesion.WithRefresh(sesion.NewRefreshResolver(func(tok idp.Token) (string, error) { return tok.AccessToken, nil }), sesion.RevokedRefreshReject),
+	)
+	var antes time.Time
+	if err := pool.QueryRow(ctx, `SELECT expira_en FROM identidad.sesion WHERE sesion_id = $1`, sesionB).Scan(&antes); err != nil {
+		t.Fatalf("leer expira_en: %v", err)
+	}
+	_, err := svc.RefrescarSesion(ctx, "refresh-de-A")
+	if platformerrors.AsCategory(err) != platformerrors.CategoryNoAutorizado {
+		t.Fatalf("refrescar con el sid de otra sesión: err = %v, se esperaba NoAutorizado (401)", err)
+	}
+	var despues time.Time
+	if err := pool.QueryRow(ctx, `SELECT expira_en FROM identidad.sesion WHERE sesion_id = $1`, sesionB).Scan(&despues); err != nil {
+		t.Fatalf("leer expira_en: %v", err)
+	}
+	if !despues.Equal(antes) {
+		t.Errorf("la fila de B no debía extenderse: antes=%v, después=%v", antes, despues)
 	}
 }
 

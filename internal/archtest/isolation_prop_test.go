@@ -20,8 +20,12 @@ type escenarioRegla struct {
 	imp string
 	// impEsIdP indica si imp proviene de la Lista_De_Bibliotecas_IdP.
 	impEsIdP bool
-	// impEsAWS indica si imp proviene de AWS (v1 o v2).
-	impEsAWS bool
+	// impEsAWSV1 e impEsAWSV2 indican si imp proviene del SDK de AWS v1 o v2.
+	impEsAWSV1 bool
+	impEsAWSV2 bool
+	// pkgEnCognito indica si el paquete es el adaptador de Cognito, el único
+	// que puede importar el SDK v2 (E4-T10).
+	pkgEnCognito bool
 }
 
 // Generate implementa quick.Generator: arma un escenario eligiendo un paquete
@@ -34,7 +38,9 @@ func (escenarioRegla) Generate(r *rand.Rand, _ int) reflect.Value {
 	e.pkgEnImpl = r.Intn(2) == 0
 	if e.pkgEnImpl {
 		// Un subpaquete arbitrario bajo la zona de implementación.
-		e.pkg = PrefijoDImplementacionIdP + elegir(r, []string{"", "/kc", "/kc/sub", "/otro"})
+		sub := elegir(r, []string{"", "/kc", "/kc/sub", "/otro", "/cognito"})
+		e.pkg = PrefijoDImplementacionIdP + sub
+		e.pkgEnCognito = sub == "/cognito"
 	} else {
 		e.pkg = elegir(r, []string{
 			"github.com/AI27-Tech/pf-svc-identidad",
@@ -51,9 +57,13 @@ func (escenarioRegla) Generate(r *rand.Rand, _ int) reflect.Value {
 		e.imp = elegir(r, ListaDeBibliotecasIdP) + elegir(r, []string{"", "/v13", "/pkg"})
 		e.impEsIdP = true
 	case 1:
-		e.imp = elegir(r, append(append([]string{}, PrefijosAWSV1...), PrefijosAWSV2...)) +
-			elegir(r, []string{"", "/service/s3", "/aws"})
-		e.impEsAWS = true
+		if r.Intn(2) == 0 {
+			e.imp = elegir(r, PrefijosAWSV1) + elegir(r, []string{"", "/service/s3", "/aws"})
+			e.impEsAWSV1 = true
+		} else {
+			e.imp = elegir(r, PrefijosAWSV2) + elegir(r, []string{"", "/service/cognitoidentityprovider", "/aws"})
+			e.impEsAWSV2 = true
+		}
 	default:
 		e.imp = elegir(r, []string{
 			"context",
@@ -76,8 +86,9 @@ func elegir(r *rand.Rand, opciones []string) string {
 }
 
 // TestPropiedadAislamiento verifica la regla de aislamiento contra un oráculo
-// independiente: hay violación si y sólo si el import es de AWS, o es de la
-// Lista_De_Bibliotecas_IdP y el paquete está fuera de la zona de implementación.
+// independiente: hay violación si y sólo si el import es del SDK de AWS v1, o
+// del v2 fuera del adaptador de Cognito, o es de la Lista_De_Bibliotecas_IdP y
+// el paquete está fuera de la zona de implementación.
 // El mensaje de violación nombra el paquete y el import.
 //
 // Feature: e4-t1-adaptador-idp-keycloak, Property 12: Regla de aislamiento
@@ -87,7 +98,7 @@ func TestPropiedadAislamiento(t *testing.T) {
 		hubo := len(viols) > 0
 
 		// Oráculo independiente de la implementación.
-		esperado := e.impEsAWS || (e.impEsIdP && !e.pkgEnImpl)
+		esperado := e.impEsAWSV1 || (e.impEsAWSV2 && !e.pkgEnCognito) || (e.impEsIdP && !e.pkgEnImpl)
 
 		if hubo != esperado {
 			return false
