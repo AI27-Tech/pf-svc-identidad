@@ -17,6 +17,8 @@ import (
 // cognitoFalso es un cliente de Cognito en memoria: devuelve lo configurado y
 // guarda las entradas que recibió.
 type cognitoFalso struct {
+	api // las operaciones de administración no se usan aquí; llamarlas entra en pánico
+
 	iniciar    []*cip.AdminInitiateAuthInput
 	responder  []*cip.AdminRespondToAuthChallengeInput
 	revocar    []*cip.AdminRevokeUserSessionInput

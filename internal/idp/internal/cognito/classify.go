@@ -17,6 +17,14 @@ const (
 	opRefresh    = "refresh"
 	opRevoke     = "revoke"
 	opLinkSesion = "link_sesion"
+
+	// IdpAdmin (E4-T11). No tienen fila en codigosPorOp: todo error de Cognito
+	// es proveedor_no_disponible, que el gobierno reintenta, igual que kc/admin.go.
+	opCrearUsuario        = "crear_usuario"
+	opDeshabilitarUsuario = "deshabilitar_usuario"
+	opHabilitarUsuario    = "habilitar_usuario"
+	opMoverDeGrupo        = "mover_de_grupo"
+	opActualizarNombre    = "actualizar_nombre"
 )
 
 // categoria es el resultado clasificado de una operación contra Cognito.
@@ -38,6 +46,7 @@ const (
 	causaRed       causa = "red"
 	causaErrorAPI  causa = "error_api"
 	causaCuerpoInv causa = "cuerpo_invalido"
+	causaConflicto causa = "conflicto" // el usuario ya existe con otro tenant o rol (CrearUsuario)
 	causaNinguna   causa = ""
 )
 
