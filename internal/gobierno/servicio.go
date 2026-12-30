@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -371,6 +372,10 @@ func (s *servicio) ReemplazarRol(ctx context.Context, in ReemplazoRol) error {
 		if ok {
 			anterior = string(ultimo)
 		}
+		// Sin traza, pero sí registro de quién cambió el acceso en el IdP. Solo
+		// ids y roles, nunca nombre ni correo.
+		slog.InfoContext(ctx, "gobierno: resincroniza el grupo de rol en el IdP",
+			"actor_id", in.ActorID, "sujeto_id", in.SujetoID, "rol", string(in.RolNuevo), "rol_quitado", anterior)
 		return s.sincronizarIdp(ctx, func() error {
 			return s.idpAdmin.MoverDeGrupo(ctx, suj.IdpSubject, anterior, string(in.RolNuevo))
 		})
