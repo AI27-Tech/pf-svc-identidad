@@ -19,6 +19,7 @@
 
 **Archivos modificados:** `internal/idp/port.go`, `internal/idp/internal/cognito/{admin.go,classify.go,telemetry.go,admin_test.go}`, `internal/idp/internal/kc/{admin.go,admin_test.go}`, `internal/idp/memory/memory.go`, `internal/gobierno/{errors.go,servicio.go,sincronizacion_test.go,servicio_integration_test.go}`, `internal/http/{handlers_gobierno.go,handlers_prop_test.go}`, `internal/sesion/emission.go`, `consultas_gobierno.go`, `consultas_gobierno_integration_test.go`, `CHANGELOG.md`.
 
+**IdP caído en alta y reactivación: 503, no 501.** `idp.ErrProveedorNoDisponible` entra a la tabla del gobierno como `degradado` (503). Va después de `ErrIdpSyncPending`, que lo envuelve cuando el cambio local ya ocurrió y sigue saliendo como 409 `idp_sync_pending`. Decisión del Lead al revisar este PR (hallazgo 3 de la revisión de #59, parte preexistente). Pruebas en `TestCodigosDeMaquinaGobierno`, verificadas por mutación (quitar la fila y ponerla antes de `ErrIdpSyncPending`).
 
 ## 2026-12-23 — Trigger de pre-generación de token de Cognito (E4-T9, DEC-188 #1, ADR 16)
 

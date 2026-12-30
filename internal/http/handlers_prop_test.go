@@ -286,6 +286,11 @@ func TestCodigosDeMaquinaGobierno(t *testing.T) {
 		{idp.ErrConflicto, http.StatusConflict, "conflicto"},
 		{idp.ErrUsuarioNoEncontrado, http.StatusNotFound, "no_encontrado"},
 		{gobierno.ErrIdpSyncPending, http.StatusConflict, "idp_sync_pending"},
+		// IdP caído antes de cambiar la base (alta, reactivación): 503, no 501.
+		{idp.ErrProveedorNoDisponible, http.StatusServiceUnavailable, "degradado"},
+		// Si el cambio local ya ocurrió, sigue mandando el 409 de sincronización
+		// aunque la causa envuelta sea el IdP caído.
+		{fmt.Errorf("%w: %w", gobierno.ErrIdpSyncPending, idp.ErrProveedorNoDisponible), http.StatusConflict, "idp_sync_pending"},
 	}
 	for _, c := range casos {
 		rec := httptest.NewRecorder()

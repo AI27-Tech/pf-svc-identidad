@@ -130,6 +130,11 @@ var clases = []clase{
 	{idp.ErrUsuarioNoEncontrado, platformerrors.CategoryNoEncontrado, ""},
 	// El cambio local sí ocurrió; el 409 avisa que reintentar sincroniza el IdP.
 	{ErrIdpSyncPending, platformerrors.CategoryConflicto, "idp_sync_pending"},
+	// El IdP no responde en una operación que lo llama ANTES de cambiar algo en
+	// la base (alta, reactivación): 503 degradado, no 501 "no implementado".
+	// Va después de ErrIdpSyncPending, que envuelve este mismo error cuando el
+	// cambio local ya ocurrió y debe seguir saliendo como 409.
+	{idp.ErrProveedorNoDisponible, platformerrors.CategoryDegradado, ""},
 }
 
 // Classify traduce un error del gobierno a un *PlatformError con su categoría y
