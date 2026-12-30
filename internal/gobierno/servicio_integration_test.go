@@ -399,6 +399,60 @@ func TestMismoRolQuitaElGrupoViejoPg(t *testing.T) {
 	}
 }
 
+// TestMismoRolRespetaLasGuardasPg: la resincronización cambia el acceso en el
+// IdP, así que pasa por las mismas guardas que un cambio de rol. Un sujeto
+// desactivado no recupera su grupo, y quien no es administrador no la dispara.
+func TestMismoRolRespetaLasGuardasPg(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pool := prepararPoolGob(t, ctx)
+	sembrarTenantGob(t, ctx, pool)
+
+	prov := memory.New()
+	espia := &espiaGrupo{Provider: prov}
+	svc := gobierno.NewServicio(pool, outbox.NewPublisher(), espia,
+		autzpg.NewSujetoRepo(pool), autzpg.NewAsignacionRolRepo(pool), gobpg.NewTrazaRepo(pool), revocadorGob(pool, prov), gobpg.NewAlcanceRepo(pool))
+	alta := func(usuario string) string {
+		t.Helper()
+		s, err := svc.AltaSujeto(ctx, gobierno.AltaSujeto{
+			Nombre: "Moni", IdentificadorUsuario: usuario,
+			Rol: autorizacion.RolMonitorista, TenantID: tenantAI,
+			ActorID: admin1, ActorEsAdmin: true,
+		})
+		if err != nil {
+			t.Fatalf("alta %s: %v", usuario, err)
+		}
+		return s.ID
+	}
+	activo := alta("moni.guardas@ai27.mx")
+	inactivo := alta("moni.inactivo@ai27.mx")
+	if err := svc.DesactivarSujeto(ctx, gobierno.CambioEstado{SujetoID: inactivo, ActorID: admin1, ActorEsAdmin: true}); err != nil {
+		t.Fatalf("desactivar: %v", err)
+	}
+
+	casos := []struct {
+		nombre   string
+		in       gobierno.ReemplazoRol
+		esperado error
+	}{
+		{"sujeto desactivado", gobierno.ReemplazoRol{SujetoID: inactivo, ActorID: admin1, ActorEsAdmin: true}, gobierno.ErrSujetoDesactivado},
+		{"actor no administrador", gobierno.ReemplazoRol{SujetoID: activo, ActorID: admin1, ActorEsAdmin: false}, gobierno.ErrNoAutorizado},
+		{"no administrador sobre sí mismo", gobierno.ReemplazoRol{SujetoID: activo, ActorID: activo, ActorEsAdmin: false}, gobierno.ErrAutoescalamiento},
+	}
+	for _, c := range casos {
+		t.Run(c.nombre, func(t *testing.T) {
+			espia.movimientos = nil
+			c.in.RolNuevo = autorizacion.RolMonitorista // el rol que ya tiene
+			if err := svc.ReemplazarRol(ctx, c.in); !errors.Is(err, c.esperado) {
+				t.Errorf("esperaba %v, obtuve %v", c.esperado, err)
+			}
+			if len(espia.movimientos) != 0 {
+				t.Errorf("MoverDeGrupo = %v; no debía llegar al IdP", espia.movimientos)
+			}
+		})
+	}
+}
+
 // espiaGrupo anota los MoverDeGrupo que recibe el IdP, para comprobar CON QUÉ
 // roles se llama (el doble en memoria ignora el rol anterior).
 type espiaGrupo struct {
