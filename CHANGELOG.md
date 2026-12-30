@@ -1,5 +1,25 @@
 # CHANGELOG
 
+## 2026-12-30 15:50 — Errores propios de conflicto y de "no existe" en `IdpAdmin`, y resincronización del grupo (DEC-192 #1, #2 y #4)
+
+**Para quién:** el panel (E8-T19) y quien lo use. Dar de alta a alguien que ya existe en el IdP con otro tenant o rol dejaba de verse como "operación no implementada" (501) y ahora es **409**; usar un `sujeto` cuyo `sub` ya no está en el IdP dejaba de verse como un 409 `idp_sync_pending` que pedía reintentar algo que no converge y ahora es **404**. Y un administrador que vuelve a pedir el mismo rol ya no recibe `rol_igual`: resincroniza el grupo del usuario en el IdP, que es el reintento que faltaba cuando un cambio de rol falló a medias y dejó al usuario sin grupo (no podía entrar). Para `pf-svc-bff` no hace falta ningún cambio: ya propaga 409 con su `codigo` y 404 tal cual.
+
+**Cambios:**
+- `internal/idp/port.go`: dos centinelas nuevos del puerto, `ErrConflicto` (el usuario ya existe con otro tenant o rol) y `ErrUsuarioNoEncontrado` (el `sub` no está en el IdP). Son condiciones **permanentes**: reintentarlas no converge.
+- Cognito (`internal/idp/internal/cognito`): el conflicto de tenant o de rol en `CrearUsuario` devuelve `ErrConflicto`, y un `sub` que no está en el pool devuelve `ErrUsuarioNoEncontrado` en cualquier operación (también cuando no es un UUID, que tampoco puede estar en el pool). Son dos categorías propias de la clasificación, así que la telemetría las separa de una caída de Cognito (`resultado=conflicto` y `resultado=usuario_no_encontrado`, en vez de `proveedor_no_disponible` con `causa=conflicto`/`error_api`).
+- Keycloak (`internal/idp/internal/kc`): el 409 al crear es `ErrConflicto` y el 404 sobre el usuario es `ErrUsuarioNoEncontrado`, en deshabilitar, habilitar, editar nombre y mover de grupo. Los status de la API de administración viajan tipados (`errStatus`) en vez de compararse por texto, y el "poner `enabled`" de deshabilitar y habilitar queda en un solo helper con su reintento de token.
+- `internal/gobierno/errors.go`: los dos centinelas entran a la tabla de clasificación con `conflicto` (409) y `no_encontrado` (404). El `codigo` es el genérico de la categoría, que el contrato ya admite en `altaSujeto`, `editarSujeto`, `desactivarSujeto`, `reactivarSujeto` y `fijarRolSujeto` (`bff.yaml` y `identidad.yaml`, `tracer.61`): no se inventa ningún enum nuevo.
+- `internal/gobierno/servicio.go`: `sincronizarIdp` deja de reintentar lo permanente y devuelve el error tal cual, en vez de envolverlo en `idp_sync_pending` tras tres intentos.
+- `internal/gobierno/servicio.go`: pedir el rol que el sujeto YA tiene deja de responder `rol_igual` y resincroniza el grupo en el IdP (DEC-192 #2). Llama a `MoverDeGrupo` con rol anterior vacío, así que solo agrega: es idempotente y nunca deja al usuario sin grupo entre dos pasos. No escribe traza ni outbox, porque el estado local no cambió. Se elimina el centinela `ErrRolIgual` y su fila de la tabla; el `codigo` `rol_igual` ya no se emite.
+- `internal/sesion/emission.go`: el comentario del flujo de emisión citaba DEC-088 como fuente de la opción 1 (que trata de la demo grabada). Ahora cita DEC-085 enmendada por DEC-192 #4 (DEC-192 #4). Solo texto.
+- Pruebas: en Cognito, el conflicto y el `sub` inexistente por operación, con la comprobación de que NO son `ErrProveedorNoDisponible`. En Keycloak, un archivo nuevo de unitarias con un servidor falso (`admin_test.go`): 409 al crear, 404 por operación, 500 que sigue siendo reintentable y el alta exitosa. En el gobierno, la política de reintento (`sincronizacion_test.go`) y, contra Postgres, la resincronización del grupo cuando el usuario quedó sin él, con un espía que comprueba que el IdP se llama con rol anterior vacío. En el borde HTTP, la tabla de `codigo` y status extendida con 409 `conflicto`, 404 `no_encontrado` y 409 `idp_sync_pending`.
+- `internal/idp/memory/memory.go`: `QuitarDeGrupo`, ayuda de pruebas que deja al usuario sin grupo, el estado en el que lo deja una falla a medias del IdP real.
+
+**Verificación:** `gofmt -l` limpio, `go vet ./...`, `go vet -tags integration ./...`, `go build ./cmd/api`, `go test -p 1 ./...` con `IDENTIDAD_TEST_DB` sobre un Postgres 16 efímero en Docker (las pruebas de integración de gobierno sí corrieron) y `arch-test@v0.1.9: OK`. Nueve mutaciones de las reglas nuevas, todas detectadas por la suite.
+
+**Archivos modificados:** `internal/idp/port.go`, `internal/idp/internal/cognito/{admin.go,classify.go,telemetry.go,admin_test.go}`, `internal/idp/internal/kc/{admin.go,admin_test.go}`, `internal/idp/memory/memory.go`, `internal/gobierno/{errors.go,servicio.go,sincronizacion_test.go,servicio_integration_test.go}`, `internal/http/{handlers_gobierno.go,handlers_prop_test.go}`, `internal/sesion/emission.go`, `consultas_gobierno.go`, `consultas_gobierno_integration_test.go`, `CHANGELOG.md`.
+
+
 ## 2026-12-23 — Trigger de pre-generación de token de Cognito (E4-T9, DEC-188 #1, ADR 16)
 
 **Para quién:** Infraestructura (Daniel), que despliega la Lambda del user pool, y los servicios que verifican el token: con Cognito reciben los mismos claims que con Keycloak.
