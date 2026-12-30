@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -50,6 +51,9 @@ type AsignacionRepoTx interface {
 	// ContarActivosConRol cuenta los sujetos con una asignación activa de un
 	// rol dado. Lo usa la guarda del "último administrador" (G-7).
 	ContarActivosConRol(ctx context.Context, rol autorizacion.Rol) (int, error)
+	// UltimoRevocadoDe da el rol revocado más reciente del sujeto. Lo usa la
+	// resincronización del mismo rol para quitar el grupo viejo (DEC-192 #2).
+	UltimoRevocadoDe(ctx context.Context, sujetoID string) (autorizacion.Rol, bool, error)
 }
 
 // TrazaRepoTx escribe la traza dentro de la transacción del cambio.
@@ -303,7 +307,8 @@ func (s *servicio) ReactivarSujeto(ctx context.Context, in CambioEstado) error {
 // ReemplazarRol: todo local en una tx (C1), luego sincroniza el IdP moviendo de
 // grupo (quita el anterior antes de agregar el nuevo, 7.6). En la misma tx
 // retira el alcance del rol anterior y lo deja en el detalle de la traza
-// `rol.revocado` (DEC-140 #3).
+// `rol.revocado` (DEC-140 #3). Pedir el rol que el sujeto ya tiene no es un
+// rechazo: resincroniza su grupo en el IdP y responde éxito (DEC-192 #2).
 func (s *servicio) ReemplazarRol(ctx context.Context, in ReemplazoRol) error {
 	// Autoescalamiento antes que la guarda de administrador: un no-admin que
 	// toca su propio rol recibe su código propio (E4-HU-018 Escenario 9).
@@ -346,7 +351,34 @@ func (s *servicio) ReemplazarRol(ctx context.Context, in ReemplazoRol) error {
 	}
 	rolAnterior := activas[0].Rol
 	if rolAnterior == in.RolNuevo {
-		return fmt.Errorf("reemplazar: %w", ErrRolIgual)
+		// Pedir el mismo rol RESINCRONIZA el grupo en el IdP en vez de
+		// rechazarse (DEC-192 #2). Un cambio anterior que falló a medias deja al
+		// usuario sin grupo (Cognito quitó y no agregó) o en el grupo viejo
+		// (rollback de Keycloak, o Cognito no pudo quitar). Por eso se quita el
+		// grupo del último rol revocado y se agrega el actual: así no queda en
+		// dos grupos de rol (DEC-084). Es idempotente porque quitar un grupo que
+		// el usuario no tiene es éxito en los dos IdP (Keycloak trata el 404 como
+		// éxito; Cognito responde 200, medido en el PR #59). No se escribe traza
+		// ni outbox: el estado local no cambió.
+		//
+		// shortcut: solo quita el ÚLTIMO rol revocado; un grupo de un rol más
+		// viejo que el IdP conservara se queda. Subir a leer los grupos del IdP
+		// si aparece un caso real.
+		ultimo, ok, err := s.asignacion.UltimoRevocadoDe(ctx, in.SujetoID)
+		if err != nil {
+			return fmt.Errorf("reemplazar: %w", err)
+		}
+		anterior := ""
+		if ok {
+			anterior = string(ultimo)
+		}
+		// Sin traza, pero sí registro de quién cambió el acceso en el IdP. Solo
+		// ids y roles, nunca nombre ni correo.
+		slog.InfoContext(ctx, "gobierno: resincroniza el grupo de rol en el IdP",
+			"actor_id", in.ActorID, "sujeto_id", in.SujetoID, "rol", string(in.RolNuevo), "rol_quitado", anterior)
+		return s.sincronizarIdp(ctx, func() error {
+			return s.idpAdmin.MoverDeGrupo(ctx, suj.IdpSubject, anterior, string(in.RolNuevo))
+		})
 	}
 	if rolAnterior.EsInterno() != in.RolNuevo.EsInterno() {
 		return fmt.Errorf("reemplazar: %w", ErrCruceAudiencia)
@@ -676,12 +708,24 @@ func (s *servicio) publicarAlcance(ctx context.Context, tx pgx.Tx, a AlcanceEfec
 
 // sincronizarIdp ejecuta la operación del IdP con reintento de espera creciente
 // (máx 3). Si se agotan, devuelve ErrIdpSyncPending SIN revertir el commit
-// local (C1): local manda.
+// local (C1): local manda. Solo se llama DESPUÉS de guardar en la base.
 func (s *servicio) sincronizarIdp(ctx context.Context, op func() error) error {
 	var ultimo error
 	for intento := 0; intento < maxIntentosIdp; intento++ {
 		if ultimo = op(); ultimo == nil {
 			return nil
+		}
+		// Un `sub` que no está en el IdP no aparece al reintentar, pero el
+		// cambio local ya se guardó: sale ErrIdpSyncPending (409) sin
+		// reintento, no un 404 que diría que nada pasó (enmienda de DEC-192 #1).
+		// La causa se conserva en la cadena; la tabla `clases` pone
+		// ErrIdpSyncPending antes que ErrUsuarioNoEncontrado.
+		if errors.Is(ultimo, idp.ErrUsuarioNoEncontrado) {
+			return fmt.Errorf("%w: %w", ErrIdpSyncPending, ultimo)
+		}
+		// Un conflicto tampoco converge; se devuelve tal cual (DEC-192 #1).
+		if errors.Is(ultimo, idp.ErrConflicto) {
+			return ultimo
 		}
 		if intento < maxIntentosIdp-1 && s.reintentoEspera != nil {
 			s.reintentoEspera(intento)

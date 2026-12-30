@@ -79,6 +79,12 @@ func TestFachadaGobiernoEnProceso(t *testing.T) {
 		t.Errorf("RevocarSesionesSujeto: %+v, %v", res, err)
 	}
 
+	// El mismo rol ya no es un rechazo: resincroniza el grupo en el IdP y
+	// responde éxito, igual que por HTTP (DEC-192 #2).
+	if err := g.FijarRolSujeto(comoAdmin, alta.Id, gen.AsignacionRolEntrada{Rol: gen.RolMonitorista}); err != nil {
+		t.Errorf("FijarRolSujeto con el mismo rol: esperaba éxito, obtuve %v", err)
+	}
+
 	// Rechazos con su status y su codigo de máquina, como el HTTP.
 	comoLalo := auth.ContextWithClaims(ctx, &auth.Claims{Subject: *alta.IdpSubject, Rol: "monitorista"})
 	rechazos := []struct {
@@ -87,7 +93,6 @@ func TestFachadaGobiernoEnProceso(t *testing.T) {
 		status int
 		codigo string
 	}{
-		{"rol igual", g.FijarRolSujeto(comoAdmin, alta.Id, gen.AsignacionRolEntrada{Rol: gen.RolMonitorista}), http.StatusConflict, "rol_igual"},
 		{"autoescalamiento", g.FijarRolSujeto(comoLalo, alta.Id, gen.AsignacionRolEntrada{Rol: gen.RolAdministrador}), http.StatusForbidden, "autoescalamiento"},
 		{"cruce de audiencia", g.FijarRolSujeto(comoAdmin, alta.Id, gen.AsignacionRolEntrada{Rol: gen.RolCliente}), http.StatusConflict, "rol_cruza_audiencia"},
 		{"último administrador", g.DesactivarSujeto(comoAdmin, uuid.MustParse(adminID)), http.StatusConflict, "ultimo_administrador"},

@@ -1,9 +1,10 @@
 // emission.go implementa el flujo productivo de emisión de sesión (login):
 // EmissionSteps sobre el IdP + Postgres, y el EmissionFlow con la opción 1 de
-// A-1 aprobada en DEC-088 (emitir primero, compensar en el IdP si falla el
-// registro local).
+// A-1, que fija DEC-085 enmendada por DEC-192 #4 (emitir primero, compensar en
+// el IdP si falla el registro local). El comentario anterior citaba DEC-088, que
+// trata de la demo grabada, no de este flujo.
 //
-// Orden de la opción 1 (DEC-085, A-1):
+// Orden de la opción 1 (DEC-085 enmendada por DEC-192 #4, A-1):
 //  1. Generar el sesion_id propio de AI27 (R1.1), ANTES de llamar al IdP.
 //  2. Issue en el IdP con ese sesion_id (el IdP lo transporta al claim).
 //  3. Resolver el sujeto de AI27 (A-5) y la expiración a registrar (A-3).

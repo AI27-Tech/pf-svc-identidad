@@ -194,32 +194,38 @@ func TestCrearUsuarioIdempotente(t *testing.T) {
 		atributos []types.AttributeType
 		grupos    []types.GroupType
 		llamadas  []string
-		quiereErr bool
+		quiereErr error // nil = alta idempotente exitosa
 	}{
 		"mismo tenant y rol: devuelve el sub sin tocar grupos": {
 			attrs("sub", subDePrueba, "custom:tenant_id", tenantDePrueba), []types.GroupType{grupo("monitorista")},
-			[]string{"AdminCreateUser", "AdminGetUser", "AdminListGroupsForUser"}, false,
+			[]string{"AdminCreateUser", "AdminGetUser", "AdminListGroupsForUser"}, nil,
 		},
 		"sin grupo (falló una corrida anterior): completa el grupo": {
 			attrs("sub", subDePrueba, "custom:tenant_id", tenantDePrueba), nil,
-			[]string{"AdminCreateUser", "AdminGetUser", "AdminListGroupsForUser", "AdminAddUserToGroup:monitorista"}, false,
+			[]string{"AdminCreateUser", "AdminGetUser", "AdminListGroupsForUser", "AdminAddUserToGroup:monitorista"}, nil,
 		},
+		// Conflicto: permanente, no reintentable (DEC-192 #1).
 		"otro tenant: no reutiliza": {
 			attrs("sub", subDePrueba, "custom:tenant_id", "tenant-b"), []types.GroupType{grupo("monitorista")},
-			[]string{"AdminCreateUser", "AdminGetUser"}, true,
+			[]string{"AdminCreateUser", "AdminGetUser"}, idp.ErrConflicto,
 		},
 		"otro rol: no lo deja en dos grupos": {
 			attrs("sub", subDePrueba, "custom:tenant_id", tenantDePrueba), []types.GroupType{grupo("administrador")},
-			[]string{"AdminCreateUser", "AdminGetUser", "AdminListGroupsForUser"}, true,
+			[]string{"AdminCreateUser", "AdminGetUser", "AdminListGroupsForUser"}, idp.ErrConflicto,
 		},
 	}
 	for nombre, c := range casos {
 		t.Run(nombre, func(t *testing.T) {
 			f := &adminFalso{errs: map[string]error{"AdminCreateUser": existe}, atributos: c.atributos, grupos: c.grupos}
 			sub, err := adminDePrueba(f).CrearUsuario(context.Background(), nuevoDePrueba)
-			if c.quiereErr {
-				if !errors.Is(err, idp.ErrProveedorNoDisponible) || sub != "" {
-					t.Errorf("esperaba ErrProveedorNoDisponible sin sub, obtuvo %q, %v", sub, err)
+			if c.quiereErr != nil {
+				if !errors.Is(err, c.quiereErr) || sub != "" {
+					t.Errorf("esperaba %v sin sub, obtuvo %q, %v", c.quiereErr, sub, err)
+				}
+				// Un conflicto NO debe verse como caída del proveedor: el
+				// gobierno lo reintentaría tres veces sin converger.
+				if errors.Is(err, idp.ErrProveedorNoDisponible) {
+					t.Errorf("el conflicto no debe ser ErrProveedorNoDisponible: %v", err)
 				}
 			} else if err != nil || sub != subDePrueba {
 				t.Errorf("CrearUsuario = %q, %v; se esperaba %q", sub, err, subDePrueba)
@@ -317,28 +323,53 @@ func TestResolucionSubAUsername(t *testing.T) {
 	}
 }
 
+// TestResolucionSubSinUsuarioOSubInvalido: un `sub` que no está en el pool es
+// ErrUsuarioNoEncontrado en CUALQUIER operación, no una caída del proveedor
+// (DEC-192 #1): es permanente y el panel ve 404 en vez de un reintento que no
+// converge.
 func TestResolucionSubSinUsuarioOSubInvalido(t *testing.T) {
-	// Sin usuario con ese sub: error reintentable y no se toca nada.
-	f := &adminFalso{}
-	if err := adminDePrueba(f).DeshabilitarUsuario(context.Background(), subDePrueba); !errors.Is(err, idp.ErrProveedorNoDisponible) {
-		t.Errorf("sub sin usuario: esperaba ErrProveedorNoDisponible, obtuvo %v", err)
+	ops := map[string]func(a *adapter, sub string) error{
+		"DeshabilitarUsuario": func(a *adapter, sub string) error { return a.DeshabilitarUsuario(context.Background(), sub) },
+		"HabilitarUsuario":    func(a *adapter, sub string) error { return a.HabilitarUsuario(context.Background(), sub) },
+		"ActualizarNombre":    func(a *adapter, sub string) error { return a.ActualizarNombre(context.Background(), sub, "Ana B") },
+		"MoverDeGrupo": func(a *adapter, sub string) error {
+			return a.MoverDeGrupo(context.Background(), sub, "monitorista", "supervisor")
+		},
 	}
-	if want := []string{llamadaListUsers}; !reflect.DeepEqual(f.llamadas, want) {
-		t.Errorf("llamadas = %v, se esperaba %v", f.llamadas, want)
-	}
-	// Un sub que no es UUID no llega al filtro (no puede inyectar comillas).
-	f = conUsuario()
-	if err := adminDePrueba(f).HabilitarUsuario(context.Background(), `x" or sub = "y`); !errors.Is(err, idp.ErrProveedorNoDisponible) {
-		t.Errorf("sub inválido: esperaba ErrProveedorNoDisponible, obtuvo %v", err)
-	}
-	if len(f.llamadas) != 0 {
-		t.Errorf("sub inválido: no debía llamar a Cognito, llamó %v", f.llamadas)
+	for nombre, llamar := range ops {
+		t.Run(nombre+": sub que no está en el pool", func(t *testing.T) {
+			f := &adminFalso{} // ListUsers no devuelve a nadie
+			err := llamar(adminDePrueba(f), subDePrueba)
+			if !errors.Is(err, idp.ErrUsuarioNoEncontrado) {
+				t.Errorf("esperaba ErrUsuarioNoEncontrado, obtuvo %v", err)
+			}
+			if errors.Is(err, idp.ErrProveedorNoDisponible) {
+				t.Errorf("no debe ser ErrProveedorNoDisponible (el gobierno lo reintentaría): %v", err)
+			}
+			// No toca nada más: solo la búsqueda.
+			if want := []string{llamadaListUsers}; !reflect.DeepEqual(f.llamadas, want) {
+				t.Errorf("llamadas = %v, se esperaba %v", f.llamadas, want)
+			}
+		})
+		t.Run(nombre+": sub que no es UUID", func(t *testing.T) {
+			// No llega al filtro (no puede inyectar comillas) y tampoco está en
+			// el pool: mismo centinela, sin tocar Cognito.
+			f := conUsuario()
+			if err := llamar(adminDePrueba(f), `x" or sub = "y`); !errors.Is(err, idp.ErrUsuarioNoEncontrado) {
+				t.Errorf("sub inválido: esperaba ErrUsuarioNoEncontrado, obtuvo %v", err)
+			}
+			if len(f.llamadas) != 0 {
+				t.Errorf("sub inválido: no debía llamar a Cognito, llamó %v", f.llamadas)
+			}
+		})
 	}
 }
 
-// TestAdminClasificaTodoErrorComoReintentable: en IdpAdmin todo error de
-// Cognito es ErrProveedorNoDisponible, igual que en Keycloak (el gobierno
+// TestAdminClasificaTodoErrorComoReintentable: en IdpAdmin todo error de la API
+// de Cognito es ErrProveedorNoDisponible, igual que en Keycloak (el gobierno
 // reintenta), y ninguno se confunde con un centinela de credencial o refresh.
+// Las dos causas permanentes (conflicto y `sub` inexistente) las decide el
+// adaptador, no la tabla de códigos, y se cubren arriba.
 func TestAdminClasificaTodoErrorComoReintentable(t *testing.T) {
 	ctx := context.Background()
 	for _, op := range []string{opCrearUsuario, opDeshabilitarUsuario, opHabilitarUsuario, opMoverDeGrupo, opActualizarNombre} {

@@ -4,14 +4,45 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
 
 	"github.com/AI27-Tech/pf-svc-identidad/internal/idp"
 )
+
+// errStatus es el status de una respuesta de la API de administración de
+// Keycloak, para clasificarla sin leer el texto del error. Su mensaje conserva
+// el número, así que las ramas que ya reintentaban un 401 por texto siguen
+// funcionando.
+type errStatus int
+
+func (e errStatus) Error() string { return fmt.Sprintf("status %d", int(e)) }
+
+// errorAdmin traduce el fallo de una operación de administración al centinela
+// del puerto. Un 404 es el `sub` que no existe en el realm: permanente, no se
+// reintenta (DEC-192 #1). Lo demás es proveedor no disponible, como antes.
+func errorAdmin(op string, err error) error {
+	var st errStatus
+	if errors.As(err, &st) && int(st) == http.StatusNotFound {
+		// Se conserva el error original (operación y status) en la cadena.
+		// shortcut: un 404 por un realm o una ruta mal configurados también cae
+		// aquí; distinguirlo exige leer el cuerpo de Keycloak («User not found»).
+		// Subir a eso si aparece una configuración mala en un entorno real.
+		return fmt.Errorf("idp/keycloak: %s: %v: %w", op, err, idp.ErrUsuarioNoEncontrado)
+	}
+	return fmt.Errorf("idp/keycloak: %s: %v: %w", op, err, idp.ErrProveedorNoDisponible)
+}
+
+// esStatus indica si el error trae ese status de Keycloak.
+func esStatus(err error, status int) bool {
+	var st errStatus
+	return errors.As(err, &st) && int(st) == status
+}
 
 // admin maneja la administración de usuarios y grupos en Keycloak para IdpAdmin.
 // Usa la cuenta de servicio de administración (separada de la de revocación).
@@ -31,8 +62,8 @@ func newAdmin(adapter *adapter, srvTok *ServiceTokenProvider) *admin {
 // CrearUsuario da de alta al usuario con su atributo de tenant (inmutable por
 // el usuario, E4-T1) y lo coloca en el grupo del rol inicial. Devuelve el `sub`
 // opaco que Keycloak asigna (DEC-072). Idempotente por el identificador de
-// usuario: dar de alta dos veces no crea dos usuarios (busca primero, si existe
-// devuelve su sub).
+// usuario: dar de alta dos veces no crea dos usuarios (busca primero; si existe,
+// lo reutiliza solo si es la misma alta, ver altaExistente).
 func (a *admin) CrearUsuario(ctx context.Context, u idp.NuevoUsuario) (string, error) {
 	const op = "CrearUsuario"
 
@@ -42,10 +73,11 @@ func (a *admin) CrearUsuario(ctx context.Context, u idp.NuevoUsuario) (string, e
 		return "", fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
 	}
 
-	// Paso 2: buscar el usuario por username en Keycloak. Si existe, devolver su sub.
+	// Paso 2: buscar el usuario por username en Keycloak. Si existe, decidir si
+	// es la misma alta.
 	existente, err := a.buscarUsuarioPorUsername(ctx, token, u.Usuario)
-	if err == nil && existente != "" {
-		return existente, nil // idempotente: ya existe
+	if err == nil && existente.ID != "" {
+		return a.altaExistente(ctx, token, existente, u)
 	}
 	// Si el error no es "no encontrado", propagar.
 	if err != nil && !strings.Contains(err.Error(), "no encontrado") {
@@ -56,19 +88,22 @@ func (a *admin) CrearUsuario(ctx context.Context, u idp.NuevoUsuario) (string, e
 	sub, err := a.crearUsuarioEnKeycloak(ctx, token, u)
 	if err != nil {
 		// Si es 401, invalidar token y reintentar una sola vez.
-		if strings.Contains(err.Error(), "401") {
+		if esStatus(err, http.StatusUnauthorized) {
 			a.srvTok.Invalidate()
 			token, err = a.srvTok.GetToken(ctx)
 			if err != nil {
 				return "", fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
 			}
 			sub, err = a.crearUsuarioEnKeycloak(ctx, token, u)
-			if err != nil {
-				return "", fmt.Errorf("idp/keycloak: %s: crear usuario (reintento): %v: %w", op, err, idp.ErrProveedorNoDisponible)
-			}
-		} else {
-			return "", fmt.Errorf("idp/keycloak: %s: crear usuario: %v: %w", op, err, idp.ErrProveedorNoDisponible)
 		}
+	}
+	if err != nil {
+		// 409: el username ya existe aunque la búsqueda del paso 2 no lo vio, en
+		// la práctica otra alta simultánea del mismo usuario (DEC-192 #1).
+		if esStatus(err, http.StatusConflict) {
+			return "", fmt.Errorf("idp/keycloak: %s: crear usuario: %w", op, idp.ErrConflicto)
+		}
+		return "", fmt.Errorf("idp/keycloak: %s: crear usuario: %v: %w", op, err, idp.ErrProveedorNoDisponible)
 	}
 
 	// Paso 4: agregar el usuario al grupo del rol inicial.
@@ -83,6 +118,35 @@ func (a *admin) CrearUsuario(ctx context.Context, u idp.NuevoUsuario) (string, e
 	return sub, nil
 }
 
+// altaExistente es la rama idempotente de CrearUsuario, con la misma regla que
+// la de Cognito (DEC-192 #1): reutiliza al usuario solo si tiene el mismo
+// tenant_id y, como grupo, el del rol pedido o ninguno. Con otro tenant u otro
+// grupo devuelve ErrConflicto sin tocarlo.
+func (a *admin) altaExistente(ctx context.Context, token string, ex usuarioKC, u idp.NuevoUsuario) (string, error) {
+	const op = "CrearUsuario"
+	if ex.TenantID != u.TenantID {
+		slog.WarnContext(ctx, "idp/keycloak: CrearUsuario: el usuario ya existe con otro tenant; no se reutiliza")
+		return "", fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrConflicto)
+	}
+	grupos, err := a.gruposDeUsuario(ctx, token, ex.ID)
+	if err != nil {
+		return "", fmt.Errorf("idp/keycloak: %s: leer grupos: %v: %w", op, err, idp.ErrProveedorNoDisponible)
+	}
+	switch {
+	case len(grupos) == 0:
+		// Una corrida anterior creó el usuario y falló al agregarlo al grupo.
+		if err := a.AgregarUsuarioAGrupo(ctx, token, ex.ID, u.Rol); err != nil {
+			return "", fmt.Errorf("idp/keycloak: %s: agregar a grupo: %v: %w", op, err, idp.ErrProveedorNoDisponible)
+		}
+		return ex.ID, nil
+	case len(grupos) == 1 && grupos[0] == u.Rol:
+		return ex.ID, nil
+	default:
+		slog.WarnContext(ctx, "idp/keycloak: CrearUsuario: el usuario ya existe con otro rol; no se reutiliza")
+		return "", fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrConflicto)
+	}
+}
+
 // DeshabilitarUsuario deja al usuario sin poder autenticarse. Idempotente: si
 // ya está deshabilitado, no es error.
 func (a *admin) DeshabilitarUsuario(ctx context.Context, idpSubject string) error {
@@ -94,24 +158,8 @@ func (a *admin) DeshabilitarUsuario(ctx context.Context, idpSubject string) erro
 	}
 
 	// En Keycloak, deshabilitar es poner enabled=false.
-	if err := a.actualizarUsuario(ctx, token, idpSubject, map[string]interface{}{
-		"enabled": false,
-	}); err != nil {
-		// Si es 401, reintentar.
-		if strings.Contains(err.Error(), "401") {
-			a.srvTok.Invalidate()
-			token, err = a.srvTok.GetToken(ctx)
-			if err != nil {
-				return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
-			}
-			if err := a.actualizarUsuario(ctx, token, idpSubject, map[string]interface{}{
-				"enabled": false,
-			}); err != nil {
-				return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
-			}
-		} else {
-			return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
-		}
+	if err := a.fijarEnabled(ctx, token, idpSubject, false); err != nil {
+		return errorAdmin(op, err)
 	}
 	return nil
 }
@@ -126,24 +174,8 @@ func (a *admin) HabilitarUsuario(ctx context.Context, idpSubject string) error {
 	}
 
 	// En Keycloak, habilitar es poner enabled=true.
-	if err := a.actualizarUsuario(ctx, token, idpSubject, map[string]interface{}{
-		"enabled": true,
-	}); err != nil {
-		// Si es 401, reintentar.
-		if strings.Contains(err.Error(), "401") {
-			a.srvTok.Invalidate()
-			token, err = a.srvTok.GetToken(ctx)
-			if err != nil {
-				return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
-			}
-			if err := a.actualizarUsuario(ctx, token, idpSubject, map[string]interface{}{
-				"enabled": true,
-			}); err != nil {
-				return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
-			}
-		} else {
-			return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
-		}
+	if err := a.fijarEnabled(ctx, token, idpSubject, true); err != nil {
+		return errorAdmin(op, err)
 	}
 	return nil
 }
@@ -161,20 +193,17 @@ func (a *admin) MoverDeGrupo(ctx context.Context, idpSubject, rolAnterior, rolNu
 
 	// Paso 1: quitar del grupo anterior (si hay).
 	if rolAnterior != "" {
-		if err := a.QuitarUsuarioDeGrupo(ctx, token, idpSubject, rolAnterior); err != nil {
-			// Si es 401, invalidar y reintentar.
-			if strings.Contains(err.Error(), "401") {
-				a.srvTok.Invalidate()
-				token, err = a.srvTok.GetToken(ctx)
-				if err != nil {
-					return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
-				}
-				if err := a.QuitarUsuarioDeGrupo(ctx, token, idpSubject, rolAnterior); err != nil {
-					return fmt.Errorf("idp/keycloak: %s: quitar de grupo anterior: %w", op, idp.ErrProveedorNoDisponible)
-				}
-			} else {
-				return fmt.Errorf("idp/keycloak: %s: quitar de grupo anterior: %w", op, idp.ErrProveedorNoDisponible)
+		err := a.QuitarUsuarioDeGrupo(ctx, token, idpSubject, rolAnterior)
+		if esStatus(err, http.StatusUnauthorized) {
+			// Token de servicio vencido: invalidar y reintentar una sola vez.
+			a.srvTok.Invalidate()
+			if token, err = a.srvTok.GetToken(ctx); err != nil {
+				return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
 			}
+			err = a.QuitarUsuarioDeGrupo(ctx, token, idpSubject, rolAnterior)
+		}
+		if err != nil {
+			return errorAdmin(op+": quitar de grupo anterior", err)
 		}
 	}
 
@@ -186,7 +215,7 @@ func (a *admin) MoverDeGrupo(ctx context.Context, idpSubject, rolAnterior, rolNu
 		if rolAnterior != "" {
 			_ = a.AgregarUsuarioAGrupo(ctx, token, idpSubject, rolAnterior)
 		}
-		return fmt.Errorf("idp/keycloak: %s: agregar a nuevo grupo: %w", op, idp.ErrProveedorNoDisponible)
+		return errorAdmin(op+": agregar a nuevo grupo", err)
 	}
 
 	return nil
@@ -204,7 +233,7 @@ func (a *admin) ActualizarNombre(ctx context.Context, idpSubject, nombre string)
 		return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
 	}
 	err = a.actualizarUsuario(ctx, token, idpSubject, campos)
-	if err != nil && strings.Contains(err.Error(), "401") {
+	if esStatus(err, http.StatusUnauthorized) {
 		// Token de servicio vencido: invalidar y reintentar una sola vez.
 		a.srvTok.Invalidate()
 		if token, err = a.srvTok.GetToken(ctx); err != nil {
@@ -213,16 +242,23 @@ func (a *admin) ActualizarNombre(ctx context.Context, idpSubject, nombre string)
 		err = a.actualizarUsuario(ctx, token, idpSubject, campos)
 	}
 	if err != nil {
-		return fmt.Errorf("idp/keycloak: %s: %v: %w", op, err, idp.ErrProveedorNoDisponible)
+		return errorAdmin(op, err)
 	}
 	return nil
 }
 
 // === Métodos privados de ayuda ===
 
-// buscarUsuarioPorUsername busca un usuario por su username y devuelve su sub.
-// Si no existe, devuelve "" (no es error).
-func (a *admin) buscarUsuarioPorUsername(ctx context.Context, token, username string) (string, error) {
+// usuarioKC es lo que CrearUsuario necesita de un usuario que ya existe: su
+// `sub` y su atributo tenant_id ("" si no tiene exactamente un valor).
+type usuarioKC struct {
+	ID       string
+	TenantID string
+}
+
+// buscarUsuarioPorUsername busca un usuario por su username y devuelve su sub
+// y su tenant. Si no existe, devuelve un error "usuario no encontrado".
+func (a *admin) buscarUsuarioPorUsername(ctx context.Context, token, username string) (usuarioKC, error) {
 	timeoutCtx, cancel := context.WithTimeout(ctx, a.adapter.config.Timeout)
 	defer cancel()
 
@@ -232,40 +268,85 @@ func (a *admin) buscarUsuarioPorUsername(ctx context.Context, token, username st
 		"?exact=true&username=" + url.QueryEscape(username)
 	req, err := http.NewRequestWithContext(timeoutCtx, "GET", reqURL, nil)
 	if err != nil {
-		return "", err
+		return usuarioKC{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := a.adapter.http.Do(req)
 	if err != nil {
-		return "", err
+		return usuarioKC{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == 404 {
-		return "", fmt.Errorf("usuario no encontrado")
+		return usuarioKC{}, fmt.Errorf("usuario no encontrado")
 	}
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("status %d", resp.StatusCode)
+		return usuarioKC{}, fmt.Errorf("status %d", resp.StatusCode)
 	}
 
 	limited := io.LimitReader(resp.Body, 64*1024)
 	bodyBytes, _ := io.ReadAll(limited)
 
-	var usuarios []map[string]interface{}
+	// La representación completa (sin briefRepresentation) trae los atributos.
+	var usuarios []struct {
+		ID         string              `json:"id"`
+		Attributes map[string][]string `json:"attributes"`
+	}
 	if err := json.Unmarshal(bodyBytes, &usuarios); err != nil {
-		return "", err
+		return usuarioKC{}, err
 	}
 
 	if len(usuarios) == 0 {
-		return "", fmt.Errorf("usuario no encontrado")
+		return usuarioKC{}, fmt.Errorf("usuario no encontrado")
 	}
 
 	// Devolver el primer resultado (Keycloak devuelve un arreglo).
-	if sub, ok := usuarios[0]["id"].(string); ok {
-		return sub, nil
+	if usuarios[0].ID == "" {
+		return usuarioKC{}, fmt.Errorf("no hay id en respuesta")
 	}
-	return "", fmt.Errorf("no hay id en respuesta")
+	u := usuarioKC{ID: usuarios[0].ID}
+	if t := usuarios[0].Attributes["tenant_id"]; len(t) == 1 {
+		u.TenantID = t[0]
+	}
+	return u, nil
+}
+
+// gruposDeUsuario devuelve el nombre de cada grupo del usuario
+// (GET /users/{id}/groups).
+func (a *admin) gruposDeUsuario(ctx context.Context, token, idpSubject string) ([]string, error) {
+	timeoutCtx, cancel := context.WithTimeout(ctx, a.adapter.config.Timeout)
+	defer cancel()
+
+	reqURL := strings.TrimRight(a.adapter.config.AdminUsersURL, "/") + "/" + idpSubject + "/groups"
+	req, err := http.NewRequestWithContext(timeoutCtx, "GET", reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := a.adapter.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		io.ReadAll(resp.Body)
+		return nil, errStatus(resp.StatusCode)
+	}
+
+	var grupos []struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&grupos); err != nil {
+		return nil, err
+	}
+	nombres := make([]string, len(grupos))
+	for i, g := range grupos {
+		nombres[i] = g.Name
+	}
+	return nombres, nil
 }
 
 // crearUsuarioEnKeycloak crea un usuario en Keycloak. El username es el
@@ -308,7 +389,7 @@ func (a *admin) crearUsuarioEnKeycloak(ctx context.Context, token string, u idp.
 
 	if resp.StatusCode != 201 {
 		io.ReadAll(resp.Body) // descartar cuerpo
-		return "", fmt.Errorf("POST %d", resp.StatusCode)
+		return "", errStatus(resp.StatusCode)
 	}
 
 	// Keycloak devuelve el Location header con la URL del usuario creado.
@@ -351,14 +432,26 @@ func (a *admin) actualizarUsuario(ctx context.Context, token, idpSubject string,
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == 401 {
-		return fmt.Errorf("401")
-	}
 	if resp.StatusCode != 204 && resp.StatusCode != 200 {
 		io.ReadAll(resp.Body)
-		return fmt.Errorf("PUT %d", resp.StatusCode)
+		return errStatus(resp.StatusCode)
 	}
 	return nil
+}
+
+// fijarEnabled activa o desactiva al usuario, reintentando una vez si el token
+// de servicio venció. Es el cuerpo común de Deshabilitar y Habilitar.
+func (a *admin) fijarEnabled(ctx context.Context, token, idpSubject string, enabled bool) error {
+	campos := map[string]interface{}{"enabled": enabled}
+	err := a.actualizarUsuario(ctx, token, idpSubject, campos)
+	if esStatus(err, http.StatusUnauthorized) {
+		a.srvTok.Invalidate()
+		if token, err = a.srvTok.GetToken(ctx); err != nil {
+			return err
+		}
+		err = a.actualizarUsuario(ctx, token, idpSubject, campos)
+	}
+	return err
 }
 
 // AgregarUsuarioAGrupo agrega el usuario al grupo del rol especificado.
@@ -387,12 +480,9 @@ func (a *admin) AgregarUsuarioAGrupo(ctx context.Context, token, idpSubject, rol
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == 401 {
-		return fmt.Errorf("401")
-	}
 	if resp.StatusCode != 204 && resp.StatusCode != 200 {
 		io.ReadAll(resp.Body)
-		return fmt.Errorf("PUT %d", resp.StatusCode)
+		return errStatus(resp.StatusCode)
 	}
 	return nil
 }
@@ -422,16 +512,15 @@ func (a *admin) QuitarUsuarioDeGrupo(ctx context.Context, token, idpSubject, rol
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode == 401 {
-		return fmt.Errorf("401")
-	}
 	if resp.StatusCode == 404 {
-		// El usuario no estaba en el grupo; es idempotente, no es error.
+		// El usuario no estaba en el grupo; es idempotente, no es error. Keycloak
+		// responde lo mismo para un usuario inexistente, así que el `sub` que no
+		// existe lo detecta el paso de agregar, no este.
 		return nil
 	}
 	if resp.StatusCode != 204 && resp.StatusCode != 200 {
 		io.ReadAll(resp.Body)
-		return fmt.Errorf("DELETE %d", resp.StatusCode)
+		return errStatus(resp.StatusCode)
 	}
 	return nil
 }

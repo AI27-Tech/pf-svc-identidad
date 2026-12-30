@@ -27,8 +27,11 @@ import (
 // ListUsers (categoría de lectura de usuarios), que es más baja que la de las
 // Admin* de escritura.
 //
-// Errores: todo error de Cognito es ErrProveedorNoDisponible (reintentable),
-// como en kc/admin.go; el gobierno reintenta la sincronización con el IdP.
+// Errores: un error de la API de Cognito es ErrProveedorNoDisponible
+// (reintentable) y el gobierno reintenta la sincronización. Las dos condiciones
+// PERMANENTES tienen centinela propio (DEC-192 #1): el usuario que ya existe con
+// otro tenant o rol es ErrConflicto, y un `sub` que no está en el pool es
+// ErrUsuarioNoEncontrado. Reintentarlas no converge.
 //
 // Los grupos de Cognito se llaman como el rol (DEC-053), igual que en Keycloak.
 
@@ -101,7 +104,7 @@ func (a *adapter) altaExistente(ctx context.Context, u idp.NuevoUsuario) (string
 	}
 	if atributo(got.UserAttributes, atributoTenant) != u.TenantID {
 		slog.WarnContext(ctx, "idp/cognito: CrearUsuario: el usuario ya existe con otro tenant; no se reutiliza")
-		return "", fallo{cat: proveedorNoDisponible, causa: causaConflicto}
+		return "", fallo{cat: conflicto}
 	}
 	grupos, err := a.api.AdminListGroupsForUser(ctx, &cip.AdminListGroupsForUserInput{UserPoolId: aws.String(a.cfg.UserPoolID), Username: aws.String(u.Usuario)})
 	if err != nil {
@@ -115,7 +118,7 @@ func (a *adapter) altaExistente(ctx context.Context, u idp.NuevoUsuario) (string
 		return sub, nil
 	default:
 		slog.WarnContext(ctx, "idp/cognito: CrearUsuario: el usuario ya existe con otro rol; no se reutiliza")
-		return "", fallo{cat: proveedorNoDisponible, causa: causaConflicto}
+		return "", fallo{cat: conflicto}
 	}
 }
 
@@ -195,9 +198,14 @@ func (a *adapter) agregarAGrupo(ctx context.Context, usuario, rol string) error 
 // username resuelve el `Username` de Cognito desde el `sub` con ListUsers. El
 // `sub` de Cognito es un UUID; validarlo antes de armar el filtro impide que un
 // valor con comillas cambie la consulta.
+//
+// Un `sub` que no es UUID tampoco puede estar en el pool (p. ej. el de otro
+// proveedor o el del doble en memoria), así que es ErrUsuarioNoEncontrado igual
+// que el que no aparece: las dos son permanentes y reintentar no las resuelve
+// (DEC-192 #1).
 func (a *adapter) username(ctx context.Context, sub string) (string, error) {
 	if _, err := uuid.Parse(sub); err != nil {
-		return "", fallo{cat: proveedorNoDisponible, causa: causaCuerpoInv}
+		return "", fallo{cat: usuarioNoEncontrado}
 	}
 	out, err := a.api.ListUsers(ctx, &cip.ListUsersInput{
 		UserPoolId:      aws.String(a.cfg.UserPoolID),
@@ -210,7 +218,7 @@ func (a *adapter) username(ctx context.Context, sub string) (string, error) {
 	}
 	if len(out.Users) == 0 || aws.ToString(out.Users[0].Username) == "" {
 		slog.WarnContext(ctx, "idp/cognito: no hay usuario con ese sub en el pool")
-		return "", fallo{cat: proveedorNoDisponible, causa: causaErrorAPI}
+		return "", fallo{cat: usuarioNoEncontrado}
 	}
 	return aws.ToString(out.Users[0].Username), nil
 }

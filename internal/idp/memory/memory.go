@@ -162,8 +162,9 @@ func (p *Provider) Revocada(sesionID string) bool {
 }
 
 // CrearUsuario da de alta a un usuario administrado y devuelve su idp_subject
-// opaco. Idempotente por Usuario: si ya existe, devuelve el mismo idp_subject
-// sin crear otro (como el adaptador real, que no duplica usuarios).
+// opaco. Idempotente por Usuario: si ya existe con el mismo tenant y rol (o sin
+// grupo), devuelve el mismo idp_subject sin crear otro; con otro tenant u otro
+// rol es idp.ErrConflicto, como en los adaptadores reales (DEC-192 #1).
 func (p *Provider) CrearUsuario(_ context.Context, u idp.NuevoUsuario) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -171,7 +172,12 @@ func (p *Provider) CrearUsuario(_ context.Context, u idp.NuevoUsuario) (string, 
 		return "", idp.ErrProveedorNoDisponible
 	}
 	if sub, ok := p.porUsuario[u.Usuario]; ok {
-		return sub, nil // idempotente
+		ex := p.admin[sub]
+		if ex.TenantID != u.TenantID || (ex.Grupo != "" && ex.Grupo != u.Rol) {
+			return "", idp.ErrConflicto
+		}
+		ex.Grupo = u.Rol // sin grupo tras una falla a medias: se completa
+		return sub, nil  // idempotente
 	}
 	sub := "memory-sub-" + uuid.NewString()
 	p.admin[sub] = &usuarioAdmin{
@@ -239,6 +245,18 @@ func (p *Provider) ActualizarNombre(_ context.Context, idpSubject, nombre string
 		u.Nombre = nombre
 	}
 	return nil
+}
+
+// QuitarDeGrupo deja al usuario sin grupo de rol, sólo para pruebas: es el
+// estado en el que lo deja una falla a medias de MoverDeGrupo en el IdP real
+// (quitó el grupo viejo y no alcanzó a poner el nuevo), que es lo que la
+// resincronización de DEC-192 #2 tiene que reparar.
+func (p *Provider) QuitarDeGrupo(idpSubject string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if u, ok := p.admin[idpSubject]; ok {
+		u.Grupo = ""
+	}
 }
 
 // NombreAdmin expone, sólo para pruebas, el nombre del perfil de un usuario.

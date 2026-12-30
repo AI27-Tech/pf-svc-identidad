@@ -27,9 +27,11 @@ import (
 // responde 401.
 //
 // Los errores son *PlatformError con el mismo `codigo` que el HTTP (tabla de
-// gobierno.Classify): 403 `autoescalamiento`, 409 `rol_igual`,
-// `sujeto_desactivado`, `ultimo_administrador`, `rol_cruza_audiencia`,
-// `rol_sin_alcance`, `subordinado_rol_invalido`, `subordinado_con_superior`… Si el
+// gobierno.Classify): 403 `autoescalamiento`, 409 `sujeto_desactivado`,
+// `ultimo_administrador`, `rol_cruza_audiencia`, `rol_sin_alcance`,
+// `subordinado_rol_invalido`, `subordinado_con_superior`, `conflicto` (el alta
+// contra un usuario que ya existe en el IdP con otro tenant o rol) y 404
+// `no_encontrado` (un `sub` que no está en el IdP), estos dos por DEC-192 #1. Si el
 // módulo no recibió IDPAdmin, las operaciones que tocan el IdP (alta, editar,
 // desactivar, reactivar y fijar rol) responden 503 antes de escribir; las
 // lecturas, la revocación de sesiones y los tenants funcionan igual.

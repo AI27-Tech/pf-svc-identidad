@@ -6,6 +6,7 @@ import (
 	platformerrors "github.com/AI27-Tech/pf-pkg-platform-go/errors"
 
 	"github.com/AI27-Tech/pf-svc-identidad/internal/autorizacion"
+	"github.com/AI27-Tech/pf-svc-identidad/internal/idp"
 )
 
 // Errores centinela del dominio de gobierno. Reusan, donde aplica, los del
@@ -23,9 +24,6 @@ var (
 	// activo. Un reemplazo exige un rol anterior que revocar; si no lo hay, se
 	// usa AsignarRolInicial.
 	ErrSujetoSinRol = stderrors.New("el sujeto no tiene un rol activo que reemplazar")
-
-	// ErrRolIgual: el rol pedido es el mismo que el activo del sujeto.
-	ErrRolIgual = stderrors.New("el rol nuevo es igual al rol activo")
 
 	// ErrSujetoDesactivado: se intentó asignar o reemplazar el rol de un sujeto
 	// desactivado. No se asigna rol a un sujeto inactivo (C2/G-5).
@@ -88,9 +86,12 @@ var (
 	// tabla resuelve una asignación concurrente.
 	ErrSubordinadoConSuperior = stderrors.New("un subordinado ya tiene otro superior")
 
-	// ErrIdpSyncPending: el cambio se comprometió en local (estado + traza +
-	// outbox), pero la sincronización con el IdP falló tras agotar los
-	// reintentos. El cambio local NO se revierte (C1, DEC-085): local manda.
+	// ErrIdpSyncPending: el IdP no quedó como dice la base local. Casi siempre
+	// el cambio ya se comprometió en local (estado + traza + outbox) y la
+	// sincronización falló tras los reintentos; el cambio local NO se revierte
+	// (C1, DEC-085): local manda. En la resincronización del mismo rol
+	// (DEC-192 #2) no hubo cambio local: el IdP sigue desalineado y el remedio
+	// es el mismo, reintentar. El mensaje público no afirma ninguno de los dos.
 	ErrIdpSyncPending = stderrors.New("sincronización con el IdP pendiente")
 )
 
@@ -110,7 +111,6 @@ var clases = []clase{
 	{ErrCruceAudiencia, platformerrors.CategoryConflicto, "rol_cruza_audiencia"},
 	{ErrUltimoAdministrador, platformerrors.CategoryConflicto, "ultimo_administrador"},
 	{ErrSujetoDesactivado, platformerrors.CategoryConflicto, "sujeto_desactivado"},
-	{ErrRolIgual, platformerrors.CategoryConflicto, "rol_igual"},
 	{ErrSujetoYaTieneRol, platformerrors.CategoryConflicto, ""},
 	{autorizacion.ErrAsignacionDuplicada, platformerrors.CategoryConflicto, ""},
 	{autorizacion.ErrSujetoNoEncontrado, platformerrors.CategoryNoEncontrado, ""},
@@ -123,8 +123,22 @@ var clases = []clase{
 	{ErrRolSinAlcance, platformerrors.CategoryConflicto, "rol_sin_alcance"},
 	{ErrSubordinadoRolInvalido, platformerrors.CategoryConflicto, "subordinado_rol_invalido"},
 	{ErrSubordinadoConSuperior, platformerrors.CategoryConflicto, "subordinado_con_superior"},
-	// El cambio local sí ocurrió; el 409 avisa que reintentar sincroniza el IdP.
+	// El cambio local sí ocurrió; el 409 avisa que falta sincronizar el IdP.
+	// Va ANTES de las causas del IdP porque la primera fila que casa decide:
+	// después de guardar, un `sub` que no está en el IdP también es 409
+	// `idp_sync_pending`, no 404 (enmienda de DEC-192 #1).
 	{ErrIdpSyncPending, platformerrors.CategoryConflicto, "idp_sync_pending"},
+	// Condiciones PERMANENTES del IdP cuando todavía no se guardó nada
+	// (DEC-192 #1): el alta con un usuario ajeno es 409 y un `sub` que no está
+	// en el IdP al reactivar es 404. El `codigo` es el genérico de la categoría
+	// (`conflicto`, `no_encontrado`), que el contrato ya admite.
+	{idp.ErrConflicto, platformerrors.CategoryConflicto, ""},
+	{idp.ErrUsuarioNoEncontrado, platformerrors.CategoryNoEncontrado, ""},
+	// El IdP no responde en una operación que lo llama ANTES de cambiar algo en
+	// la base (alta, reactivación): 503 degradado, no 501 "no implementado".
+	// Como las dos de arriba, va después de ErrIdpSyncPending, que la envuelve
+	// cuando el cambio local ya ocurrió.
+	{idp.ErrProveedorNoDisponible, platformerrors.CategoryDegradado, ""},
 }
 
 // Classify traduce un error del gobierno a un *PlatformError con su categoría y
@@ -134,6 +148,13 @@ var clases = []clase{
 func Classify(err error) error {
 	if err == nil {
 		return nil
+	}
+	// Un error que ya es de plataforma trae su categoría y su mensaje (p. ej. el
+	// 503 de la revocación en el IdP): reclasificarlo por la causa envuelta le
+	// quitaría el mensaje.
+	var pe *platformerrors.PlatformError
+	if stderrors.As(err, &pe) {
+		return err
 	}
 	for _, c := range clases {
 		if stderrors.Is(err, c.centinela) {

@@ -43,6 +43,25 @@ var (
 	// condición que impida intentar la operación (p. ej. configuración
 	// incompleta). El consumidor puede reintentar; la falla es transitoria.
 	ErrProveedorNoDisponible = errors.New("idp: proveedor no disponible")
+
+	// ErrConflicto indica que el alta choca con un usuario que YA existe en el
+	// IdP con otro tenant u otro rol, así que no es la misma alta y no se
+	// reutiliza. Los dos adaptadores, Cognito y Keycloak, lo detectan igual:
+	// comparan el atributo tenant_id y el grupo de rol del usuario existente
+	// contra el alta, y no lo tocan. Keycloak también lo devuelve si el POST de
+	// alta responde 409 (otra alta simultánea del mismo usuario). Es permanente:
+	// reintentar no converge, y el consumidor debe resolverlo en el IdP o con
+	// otro identificador (DEC-192 #1).
+	ErrConflicto = errors.New("idp: el usuario ya existe con otro tenant o rol")
+
+	// ErrUsuarioNoEncontrado indica que el `sub` no corresponde a ningún
+	// usuario del IdP (borrado a mano, o de otro proveedor). Es permanente,
+	// como ErrConflicto: el consumidor no lo reintenta. Si todavía no guardó
+	// nada lo traduce a "no encontrado" (reactivar); si el cambio local ya se
+	// guardó, a "sincronización pendiente" (editar, desactivar, cambiar o
+	// resincronizar el rol), porque el cambio sí ocurrió (DEC-192 #1,
+	// enmienda del 2026-12-30).
+	ErrUsuarioNoEncontrado = errors.New("idp: usuario no encontrado en el IdP")
 )
 
 // Credentials es la credencial de acceso que el sujeto presenta al emitir una
@@ -149,7 +168,8 @@ type IdpAdmin interface {
 	// Devuelve el `sub` OPACO que el IdP asigna (DEC-072): ese valor es el
 	// idp_subject con el que el `sujeto` local se correlaciona. Es idempotente
 	// por el identificador de usuario: dar de alta dos veces no crea dos
-	// usuarios.
+	// usuarios. Si el usuario ya existe con otro tenant u otro rol, devuelve
+	// ErrConflicto.
 	CrearUsuario(ctx context.Context, u NuevoUsuario) (idpSubject string, err error)
 
 	// DeshabilitarUsuario deja al usuario sin poder autenticarse (desactivación
