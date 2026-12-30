@@ -146,6 +146,13 @@ func Classify(err error) error {
 	if err == nil {
 		return nil
 	}
+	// Un error que ya es de plataforma trae su categoría y su mensaje (p. ej. el
+	// 503 de la revocación en el IdP): reclasificarlo por la causa envuelta le
+	// quitaría el mensaje.
+	var pe *platformerrors.PlatformError
+	if stderrors.As(err, &pe) {
+		return err
+	}
 	for _, c := range clases {
 		if stderrors.Is(err, c.centinela) {
 			return &platformerrors.PlatformError{
