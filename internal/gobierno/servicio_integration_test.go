@@ -324,10 +324,9 @@ func TestMismoRolResincronizaGrupoPg(t *testing.T) {
 		t.Errorf("grupo tras repetir = %q; se esperaba %q", grupo, autorizacion.RolMonitorista)
 	}
 
-	// La resincronización SOLO agrega: con rolAnterior vacío el IdP nunca quita
-	// el grupo que el usuario quizá ya tiene bien. Mandar el mismo rol como
-	// anterior haría un quitar+agregar que lo deja sin grupo entre los dos
-	// pasos, justo la falla que DEC-192 #2 repara.
+	// Sin rol revocado previo, la resincronización SOLO agrega: rolAnterior
+	// vacío. Mandar el mismo rol como anterior haría un quitar+agregar que lo
+	// deja sin grupo entre los dos pasos, justo la falla que DEC-192 #2 repara.
 	if len(espia.movimientos) != 2 {
 		t.Fatalf("movimientos en el IdP = %v; se esperaban 2 resincronizaciones", espia.movimientos)
 	}
@@ -342,6 +341,62 @@ func TestMismoRolResincronizaGrupoPg(t *testing.T) {
 	assertConteo(t, ctx, pool, 1, `SELECT count(*) FROM identidad.asignacion_rol WHERE sujeto_id=$1 AND rol_codigo='monitorista' AND revocado_en IS NULL`, moni.ID)
 	assertConteo(t, ctx, pool, trazasAntes, `SELECT count(*) FROM identidad.cambio_identidad WHERE sujeto_id=$1`, moni.ID)
 	assertConteo(t, ctx, pool, eventosAntes, `SELECT count(*) FROM identidad.outbox WHERE agregado_id=$1`, moni.ID)
+}
+
+// TestMismoRolQuitaElGrupoViejoPg: si el cambio de rol falló y el usuario se
+// quedó en el grupo VIEJO (rollback de Keycloak, o Cognito no pudo quitar), el
+// reintento del mismo rol tiene que quitar ese grupo, no solo agregar el nuevo.
+// Si no, el usuario queda en dos grupos de rol (DEC-084).
+func TestMismoRolQuitaElGrupoViejoPg(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	pool := prepararPoolGob(t, ctx)
+	sembrarTenantGob(t, ctx, pool)
+
+	prov := memory.New()
+	espia := &espiaGrupo{Provider: prov}
+	svc := gobierno.NewServicio(pool, outbox.NewPublisher(), espia,
+		autzpg.NewSujetoRepo(pool), autzpg.NewAsignacionRolRepo(pool), gobpg.NewTrazaRepo(pool), revocadorGob(pool, prov), gobpg.NewAlcanceRepo(pool))
+	moni, err := svc.AltaSujeto(ctx, gobierno.AltaSujeto{
+		Nombre: "Moni", IdentificadorUsuario: "moni.viejo@ai27.mx",
+		Rol: autorizacion.RolMonitorista, TenantID: tenantAI,
+		ActorID: admin1, ActorEsAdmin: true,
+	})
+	if err != nil {
+		t.Fatalf("alta previa: %v", err)
+	}
+	suj, _, err := autzpg.NewSujetoRepo(pool).PorID(ctx, moni.ID)
+	if err != nil {
+		t.Fatalf("leer sujeto: %v", err)
+	}
+
+	// Cambio a supervisor con el IdP fallando: local manda y el IdP se queda
+	// con el grupo viejo, como tras el rollback de Keycloak.
+	prov.SimularCaida(true)
+	err = svc.ReemplazarRol(ctx, gobierno.ReemplazoRol{
+		SujetoID: moni.ID, RolNuevo: autorizacion.RolSupervisor,
+		ActorID: admin1, ActorEsAdmin: true,
+	})
+	if !errors.Is(err, gobierno.ErrIdpSyncPending) {
+		t.Fatalf("cambio con IdP caído: esperaba ErrIdpSyncPending, obtuve %v", err)
+	}
+	prov.SimularCaida(false)
+	if _, _, _, grupo, _, _ := prov.UsuarioAdmin(suj.IdpSubject); grupo != string(autorizacion.RolMonitorista) {
+		t.Fatalf("preparación: el usuario debía quedar en el grupo viejo, tiene %q", grupo)
+	}
+
+	// Reintento del administrador con el MISMO rol (supervisor).
+	espia.movimientos = nil
+	if err := svc.ReemplazarRol(ctx, gobierno.ReemplazoRol{
+		SujetoID: moni.ID, RolNuevo: autorizacion.RolSupervisor,
+		ActorID: admin1, ActorEsAdmin: true,
+	}); err != nil {
+		t.Fatalf("mismo rol: esperaba éxito, obtuve %v", err)
+	}
+	want := []movimientoGrupo{{string(autorizacion.RolMonitorista), string(autorizacion.RolSupervisor)}}
+	if len(espia.movimientos) != 1 || espia.movimientos[0] != want[0] {
+		t.Errorf("MoverDeGrupo = %v; se esperaba %v (quitar el último rol revocado)", espia.movimientos, want)
+	}
 }
 
 // espiaGrupo anota los MoverDeGrupo que recibe el IdP, para comprobar CON QUÉ

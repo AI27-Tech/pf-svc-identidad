@@ -50,6 +50,9 @@ type AsignacionRepoTx interface {
 	// ContarActivosConRol cuenta los sujetos con una asignación activa de un
 	// rol dado. Lo usa la guarda del "último administrador" (G-7).
 	ContarActivosConRol(ctx context.Context, rol autorizacion.Rol) (int, error)
+	// UltimoRevocadoDe da el rol revocado más reciente del sujeto. Lo usa la
+	// resincronización del mismo rol para quitar el grupo viejo (DEC-192 #2).
+	UltimoRevocadoDe(ctx context.Context, sujetoID string) (autorizacion.Rol, bool, error)
 }
 
 // TrazaRepoTx escribe la traza dentro de la transacción del cambio.
@@ -348,19 +351,28 @@ func (s *servicio) ReemplazarRol(ctx context.Context, in ReemplazoRol) error {
 	rolAnterior := activas[0].Rol
 	if rolAnterior == in.RolNuevo {
 		// Pedir el mismo rol RESINCRONIZA el grupo en el IdP en vez de
-		// rechazarse (DEC-192 #2). Si un cambio anterior falló entre quitar el
-		// grupo viejo y poner el nuevo, el usuario quedó sin grupo y no puede
-		// entrar; este era el único reintento que tenía el administrador y
-		// respondía `rol_igual` sin llegar al IdP. Agregar el grupo del rol es
-		// idempotente, así que si ya estaba bien no cambia nada. No se escribe
-		// traza ni outbox: el estado local no cambió, y el historial del sujeto
-		// no debe registrar un cambio que no ocurrió.
+		// rechazarse (DEC-192 #2). Un cambio anterior que falló a medias deja al
+		// usuario sin grupo (Cognito quitó y no agregó) o en el grupo viejo
+		// (rollback de Keycloak, o Cognito no pudo quitar). Por eso se quita el
+		// grupo del último rol revocado y se agrega el actual: así no queda en
+		// dos grupos de rol (DEC-084). Es idempotente porque quitar un grupo que
+		// el usuario no tiene es éxito en los dos IdP (Keycloak trata el 404 como
+		// éxito; Cognito responde 200, medido en el PR #59). No se escribe traza
+		// ni outbox: el estado local no cambió.
 		//
-		// shortcut: no quita un grupo de rol DISTINTO que el IdP tuviera, porque
-		// tras el commit local ya no existe el rol anterior que pedir quitar;
-		// subir a leer los grupos del IdP si aparece un caso real.
+		// shortcut: solo quita el ÚLTIMO rol revocado; un grupo de un rol más
+		// viejo que el IdP conservara se queda. Subir a leer los grupos del IdP
+		// si aparece un caso real.
+		ultimo, ok, err := s.asignacion.UltimoRevocadoDe(ctx, in.SujetoID)
+		if err != nil {
+			return fmt.Errorf("reemplazar: %w", err)
+		}
+		anterior := ""
+		if ok {
+			anterior = string(ultimo)
+		}
 		return s.sincronizarIdp(ctx, func() error {
-			return s.idpAdmin.MoverDeGrupo(ctx, suj.IdpSubject, "", string(in.RolNuevo))
+			return s.idpAdmin.MoverDeGrupo(ctx, suj.IdpSubject, anterior, string(in.RolNuevo))
 		})
 	}
 	if rolAnterior.EsInterno() != in.RolNuevo.EsInterno() {

@@ -108,6 +108,29 @@ func (r *AsignacionRolRepo) ActivasDe(ctx context.Context, sujetoID string) ([]a
 	return asignaciones, nil
 }
 
+// UltimoRevocadoDe retorna el rol de la asignación revocada más reciente del
+// sujeto. La fila revocada se conserva (0002_grants.sql), así que el gobierno
+// sabe qué grupo pudo quedar en el IdP tras un cambio de rol fallido. `ok` es
+// false si el sujeto nunca tuvo un rol revocado.
+func (r *AsignacionRolRepo) UltimoRevocadoDe(ctx context.Context, sujetoID string) (autorizacion.Rol, bool, error) {
+	const query = `
+		SELECT rol_codigo
+		FROM identidad.asignacion_rol
+		WHERE sujeto_id = $1 AND revocado_en IS NOT NULL
+		ORDER BY revocado_en DESC
+		LIMIT 1
+	`
+	var rol autorizacion.Rol
+	err := r.db.QueryRow(ctx, query, sujetoID).Scan(&rol)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("obtener último rol revocado: %w", err)
+	}
+	return rol, true, nil
+}
+
 // ContarActivosConRol cuenta cuántos sujetos tienen una asignación ACTIVA del
 // rol dado. Lo usa la guarda del "último administrador" (G-7): antes de que un
 // administrador se quite el rol o se desactive, se verifica que no sea el
