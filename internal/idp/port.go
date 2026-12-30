@@ -46,8 +46,12 @@ var (
 
 	// ErrConflicto indica que el alta choca con un usuario que YA existe en el
 	// IdP con otro tenant u otro rol, así que no es la misma alta y no se
-	// reutiliza. Es permanente: reintentar no converge, y el consumidor debe
-	// resolverlo en el IdP o con otro identificador (DEC-192 #1).
+	// reutiliza. Los dos adaptadores, Cognito y Keycloak, lo detectan igual:
+	// comparan el atributo tenant_id y el grupo de rol del usuario existente
+	// contra el alta, y no lo tocan. Keycloak también lo devuelve si el POST de
+	// alta responde 409 (otra alta simultánea del mismo usuario). Es permanente:
+	// reintentar no converge, y el consumidor debe resolverlo en el IdP o con
+	// otro identificador (DEC-192 #1).
 	ErrConflicto = errors.New("idp: el usuario ya existe con otro tenant o rol")
 
 	// ErrUsuarioNoEncontrado indica que el `sub` no corresponde a ningún
@@ -161,7 +165,8 @@ type IdpAdmin interface {
 	// Devuelve el `sub` OPACO que el IdP asigna (DEC-072): ese valor es el
 	// idp_subject con el que el `sujeto` local se correlaciona. Es idempotente
 	// por el identificador de usuario: dar de alta dos veces no crea dos
-	// usuarios.
+	// usuarios. Si el usuario ya existe con otro tenant u otro rol, devuelve
+	// ErrConflicto.
 	CrearUsuario(ctx context.Context, u NuevoUsuario) (idpSubject string, err error)
 
 	// DeshabilitarUsuario deja al usuario sin poder autenticarse (desactivación

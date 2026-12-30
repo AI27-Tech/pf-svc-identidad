@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -57,8 +58,8 @@ func newAdmin(adapter *adapter, srvTok *ServiceTokenProvider) *admin {
 // CrearUsuario da de alta al usuario con su atributo de tenant (inmutable por
 // el usuario, E4-T1) y lo coloca en el grupo del rol inicial. Devuelve el `sub`
 // opaco que Keycloak asigna (DEC-072). Idempotente por el identificador de
-// usuario: dar de alta dos veces no crea dos usuarios (busca primero, si existe
-// devuelve su sub).
+// usuario: dar de alta dos veces no crea dos usuarios (busca primero; si existe,
+// lo reutiliza solo si es la misma alta, ver altaExistente).
 func (a *admin) CrearUsuario(ctx context.Context, u idp.NuevoUsuario) (string, error) {
 	const op = "CrearUsuario"
 
@@ -68,10 +69,11 @@ func (a *admin) CrearUsuario(ctx context.Context, u idp.NuevoUsuario) (string, e
 		return "", fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrProveedorNoDisponible)
 	}
 
-	// Paso 2: buscar el usuario por username en Keycloak. Si existe, devolver su sub.
+	// Paso 2: buscar el usuario por username en Keycloak. Si existe, decidir si
+	// es la misma alta.
 	existente, err := a.buscarUsuarioPorUsername(ctx, token, u.Usuario)
-	if err == nil && existente != "" {
-		return existente, nil // idempotente: ya existe
+	if err == nil && existente.ID != "" {
+		return a.altaExistente(ctx, token, existente, u)
 	}
 	// Si el error no es "no encontrado", propagar.
 	if err != nil && !strings.Contains(err.Error(), "no encontrado") {
@@ -92,9 +94,8 @@ func (a *admin) CrearUsuario(ctx context.Context, u idp.NuevoUsuario) (string, e
 		}
 	}
 	if err != nil {
-		// 409: el usuario ya existe con otro identificador equivalente (correo o
-		// username en otra forma), así que no es la misma alta y reintentar no
-		// converge (DEC-192 #1).
+		// 409: el username ya existe aunque la búsqueda del paso 2 no lo vio, en
+		// la práctica otra alta simultánea del mismo usuario (DEC-192 #1).
 		if esStatus(err, http.StatusConflict) {
 			return "", fmt.Errorf("idp/keycloak: %s: crear usuario: %w", op, idp.ErrConflicto)
 		}
@@ -111,6 +112,35 @@ func (a *admin) CrearUsuario(ctx context.Context, u idp.NuevoUsuario) (string, e
 	}
 
 	return sub, nil
+}
+
+// altaExistente es la rama idempotente de CrearUsuario, con la misma regla que
+// la de Cognito (DEC-192 #1): reutiliza al usuario solo si tiene el mismo
+// tenant_id y, como grupo, el del rol pedido o ninguno. Con otro tenant u otro
+// grupo devuelve ErrConflicto sin tocarlo.
+func (a *admin) altaExistente(ctx context.Context, token string, ex usuarioKC, u idp.NuevoUsuario) (string, error) {
+	const op = "CrearUsuario"
+	if ex.TenantID != u.TenantID {
+		slog.WarnContext(ctx, "idp/keycloak: CrearUsuario: el usuario ya existe con otro tenant; no se reutiliza")
+		return "", fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrConflicto)
+	}
+	grupos, err := a.gruposDeUsuario(ctx, token, ex.ID)
+	if err != nil {
+		return "", fmt.Errorf("idp/keycloak: %s: leer grupos: %v: %w", op, err, idp.ErrProveedorNoDisponible)
+	}
+	switch {
+	case len(grupos) == 0:
+		// Una corrida anterior creó el usuario y falló al agregarlo al grupo.
+		if err := a.AgregarUsuarioAGrupo(ctx, token, ex.ID, u.Rol); err != nil {
+			return "", fmt.Errorf("idp/keycloak: %s: agregar a grupo: %v: %w", op, err, idp.ErrProveedorNoDisponible)
+		}
+		return ex.ID, nil
+	case len(grupos) == 1 && grupos[0] == u.Rol:
+		return ex.ID, nil
+	default:
+		slog.WarnContext(ctx, "idp/keycloak: CrearUsuario: el usuario ya existe con otro rol; no se reutiliza")
+		return "", fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrConflicto)
+	}
 }
 
 // DeshabilitarUsuario deja al usuario sin poder autenticarse. Idempotente: si
@@ -215,9 +245,16 @@ func (a *admin) ActualizarNombre(ctx context.Context, idpSubject, nombre string)
 
 // === Métodos privados de ayuda ===
 
-// buscarUsuarioPorUsername busca un usuario por su username y devuelve su sub.
-// Si no existe, devuelve "" (no es error).
-func (a *admin) buscarUsuarioPorUsername(ctx context.Context, token, username string) (string, error) {
+// usuarioKC es lo que CrearUsuario necesita de un usuario que ya existe: su
+// `sub` y su atributo tenant_id ("" si no tiene exactamente un valor).
+type usuarioKC struct {
+	ID       string
+	TenantID string
+}
+
+// buscarUsuarioPorUsername busca un usuario por su username y devuelve su sub
+// y su tenant. Si no existe, devuelve un error "usuario no encontrado".
+func (a *admin) buscarUsuarioPorUsername(ctx context.Context, token, username string) (usuarioKC, error) {
 	timeoutCtx, cancel := context.WithTimeout(ctx, a.adapter.config.Timeout)
 	defer cancel()
 
@@ -227,40 +264,85 @@ func (a *admin) buscarUsuarioPorUsername(ctx context.Context, token, username st
 		"?exact=true&username=" + url.QueryEscape(username)
 	req, err := http.NewRequestWithContext(timeoutCtx, "GET", reqURL, nil)
 	if err != nil {
-		return "", err
+		return usuarioKC{}, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := a.adapter.http.Do(req)
 	if err != nil {
-		return "", err
+		return usuarioKC{}, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode == 404 {
-		return "", fmt.Errorf("usuario no encontrado")
+		return usuarioKC{}, fmt.Errorf("usuario no encontrado")
 	}
 	if resp.StatusCode != 200 {
-		return "", fmt.Errorf("status %d", resp.StatusCode)
+		return usuarioKC{}, fmt.Errorf("status %d", resp.StatusCode)
 	}
 
 	limited := io.LimitReader(resp.Body, 64*1024)
 	bodyBytes, _ := io.ReadAll(limited)
 
-	var usuarios []map[string]interface{}
+	// La representación completa (sin briefRepresentation) trae los atributos.
+	var usuarios []struct {
+		ID         string              `json:"id"`
+		Attributes map[string][]string `json:"attributes"`
+	}
 	if err := json.Unmarshal(bodyBytes, &usuarios); err != nil {
-		return "", err
+		return usuarioKC{}, err
 	}
 
 	if len(usuarios) == 0 {
-		return "", fmt.Errorf("usuario no encontrado")
+		return usuarioKC{}, fmt.Errorf("usuario no encontrado")
 	}
 
 	// Devolver el primer resultado (Keycloak devuelve un arreglo).
-	if sub, ok := usuarios[0]["id"].(string); ok {
-		return sub, nil
+	if usuarios[0].ID == "" {
+		return usuarioKC{}, fmt.Errorf("no hay id en respuesta")
 	}
-	return "", fmt.Errorf("no hay id en respuesta")
+	u := usuarioKC{ID: usuarios[0].ID}
+	if t := usuarios[0].Attributes["tenant_id"]; len(t) == 1 {
+		u.TenantID = t[0]
+	}
+	return u, nil
+}
+
+// gruposDeUsuario devuelve el nombre de cada grupo del usuario
+// (GET /users/{id}/groups).
+func (a *admin) gruposDeUsuario(ctx context.Context, token, idpSubject string) ([]string, error) {
+	timeoutCtx, cancel := context.WithTimeout(ctx, a.adapter.config.Timeout)
+	defer cancel()
+
+	reqURL := strings.TrimRight(a.adapter.config.AdminUsersURL, "/") + "/" + idpSubject + "/groups"
+	req, err := http.NewRequestWithContext(timeoutCtx, "GET", reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := a.adapter.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != 200 {
+		io.ReadAll(resp.Body)
+		return nil, errStatus(resp.StatusCode)
+	}
+
+	var grupos []struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 64*1024)).Decode(&grupos); err != nil {
+		return nil, err
+	}
+	nombres := make([]string, len(grupos))
+	for i, g := range grupos {
+		nombres[i] = g.Name
+	}
+	return nombres, nil
 }
 
 // crearUsuarioEnKeycloak crea un usuario en Keycloak. El username es el

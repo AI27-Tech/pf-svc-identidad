@@ -94,6 +94,24 @@ func TestContratoAdmin(t *testing.T) {
 	idptest.EjecutarAdmin(t, factory)
 }
 
+// TestAltaSinGrupoLoCompleta: como los adaptadores reales, el alta de un usuario
+// que existe sin grupo de rol (falla a medias del IdP) lo devuelve al grupo.
+func TestAltaSinGrupoLoCompleta(t *testing.T) {
+	p := memory.New()
+	u := idp.NuevoUsuario{Usuario: "ana@ai27.mx", Nombre: "Ana", TenantID: "tenant-a", Rol: "monitorista"}
+	sub, err := p.CrearUsuario(context.Background(), u)
+	if err != nil {
+		t.Fatalf("CrearUsuario: %v", err)
+	}
+	p.QuitarDeGrupo(sub)
+	if got, err := p.CrearUsuario(context.Background(), u); err != nil || got != sub {
+		t.Fatalf("segunda alta = %q, %v; se esperaba %q", got, err, sub)
+	}
+	if _, _, _, grupo, _, _ := p.UsuarioAdmin(sub); grupo != "monitorista" {
+		t.Errorf("grupo tras la segunda alta = %q; se esperaba monitorista", grupo)
+	}
+}
+
 // TestSegundoFactorObligatorio verifica DEC-095 (C-3, opción b): el doble en
 // memoria EXIGE segundo factor. Una credencial con usuario y contraseña
 // correctos pero factor ausente o incorrecto se rechaza con

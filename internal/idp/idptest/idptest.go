@@ -272,6 +272,38 @@ func EjecutarAdmin(t *testing.T, nueva FactoryAdmin) {
 		}
 	})
 
+	t.Run("crear usuario existente con otro tenant o rol es conflicto", func(t *testing.T) {
+		admin := nueva(t)
+
+		u := idp.NuevoUsuario{
+			Usuario:  "testuser5@example.com",
+			Nombre:   "Test User 5",
+			TenantID: uuid.NewString(),
+			Rol:      "monitorista",
+		}
+		sub, err := admin.CrearUsuario(context.Background(), u)
+		if err != nil {
+			t.Fatalf("CrearUsuario: %v", err)
+		}
+
+		// No es la misma alta: el IdP no debe reutilizar al usuario (DEC-192 #1).
+		otroTenant := u
+		otroTenant.TenantID = uuid.NewString()
+		if got, err := admin.CrearUsuario(context.Background(), otroTenant); !errors.Is(err, idp.ErrConflicto) || got != "" {
+			t.Errorf("alta con otro tenant = %q, %v; se esperaba ErrConflicto", got, err)
+		}
+		otroRol := u
+		otroRol.Rol = "supervisor"
+		if got, err := admin.CrearUsuario(context.Background(), otroRol); !errors.Is(err, idp.ErrConflicto) || got != "" {
+			t.Errorf("alta con otro rol = %q, %v; se esperaba ErrConflicto", got, err)
+		}
+
+		// El conflicto no tocó al usuario: la alta original sigue siendo idempotente.
+		if got, err := admin.CrearUsuario(context.Background(), u); err != nil || got != sub {
+			t.Errorf("alta original tras el conflicto = %q, %v; se esperaba %q", got, err, sub)
+		}
+	})
+
 	t.Run("mover de grupo quita antes de agregar", func(t *testing.T) {
 		admin := nueva(t)
 

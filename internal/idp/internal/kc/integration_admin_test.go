@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/AI27-Tech/pf-svc-identidad/internal/idp"
+	"github.com/AI27-Tech/pf-svc-identidad/internal/idp/idptest"
 )
 
 // adminDePrueba construye el adaptador real contra el contenedor y lo devuelve
@@ -33,6 +34,10 @@ func TestAdmin(t *testing.T) {
 	t.Run("MoverDeGrupo", func(t *testing.T) { testMoverDeGrupo(t, kc) })
 	t.Run("DeshabilitarYHabilitar", func(t *testing.T) { testDeshabilitarYHabilitar(t, kc) })
 	t.Run("ActualizarNombre", func(t *testing.T) { testActualizarNombre(t, kc) })
+	// La suite de contrato de IdpAdmin, sobre el mismo contenedor.
+	t.Run("Contrato", func(t *testing.T) {
+		idptest.EjecutarAdmin(t, func(t *testing.T) idp.IdpAdmin { return kc.adminIdp(t) })
+	})
 }
 
 // testCrearUsuarioAltaYGrupo verifica el alta real contra Keycloak

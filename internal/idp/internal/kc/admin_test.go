@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +29,12 @@ type servidorUsuarios struct {
 	srv        *httptest.Server
 	statusPOST int
 	statusPUT  int
+	// existente es el cuerpo de GET /users?username=… ("" = ningún usuario) y
+	// grupos el de GET /users/{id}/groups. Se fijan antes de la primera llamada.
+	existente string
+	grupos    string
+	// escrituras cuenta POST /users y todo PUT o DELETE sobre un usuario.
+	escrituras atomic.Int32
 }
 
 func nuevoServidorUsuarios(statusPOST, statusPUT int) *servidorUsuarios {
@@ -42,9 +50,14 @@ func nuevoServidorUsuarios(statusPOST, statusPUT int) *servidorUsuarios {
 	})
 	mux.HandleFunc("/users", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			fmt.Fprint(w, `[]`) // ningún usuario con ese username: el alta sigue a POST
+			if su.existente == "" {
+				fmt.Fprint(w, `[]`) // ningún usuario con ese username: el alta sigue a POST
+				return
+			}
+			fmt.Fprint(w, su.existente)
 			return
 		}
+		su.escrituras.Add(1)
 		if su.statusPOST != 0 {
 			w.WriteHeader(su.statusPOST)
 			return
@@ -54,7 +67,12 @@ func nuevoServidorUsuarios(statusPOST, statusPUT int) *servidorUsuarios {
 	})
 	// Cualquier operación sobre un usuario concreto: PUT /users/{id} y
 	// PUT|DELETE /users/{id}/groups/{gid}.
-	mux.HandleFunc("/users/", func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("/users/", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/groups") {
+			fmt.Fprint(w, su.grupos)
+			return
+		}
+		su.escrituras.Add(1)
 		if su.statusPUT != 0 {
 			w.WriteHeader(su.statusPUT)
 			return
@@ -157,5 +175,54 @@ func TestAdminAltaExitosaDevuelveElSub(t *testing.T) {
 	})
 	if err != nil || sub != subKC {
 		t.Errorf("CrearUsuario = %q, %v; se esperaba %q sin error", sub, err, subKC)
+	}
+	// Usuario nuevo: POST /users y PUT del grupo, sin leer grupos de nadie.
+	if got := su.escrituras.Load(); got != 2 {
+		t.Errorf("escrituras en Keycloak = %d; se esperaban 2 (crear y agregar al grupo)", got)
+	}
+}
+
+// usuarioExistente es la respuesta de GET /users?username=… para un usuario de
+// tenant-a, con la forma de la representación completa de Keycloak.
+const usuarioExistente = `[{"id":"` + subKC + `","username":"ana@ai27.mx","attributes":{"tenant_id":["tenant-a"]}}]`
+
+// TestAdminAltaDeUsuarioExistente fija la rama idempotente del alta contra la
+// regla de Cognito (DEC-192 #1): el usuario que ya existe se reutiliza solo si es
+// la misma alta; con otro tenant u otro rol es ErrConflicto y no se toca.
+func TestAdminAltaDeUsuarioExistente(t *testing.T) {
+	alta := idp.NuevoUsuario{Usuario: "ana@ai27.mx", Nombre: "Ana", TenantID: "tenant-a", Rol: "monitorista"}
+	casos := []struct {
+		nombre     string
+		existente  string
+		grupos     string
+		conflicto  bool
+		escrituras int32 // PUT del grupo cuando falta; ninguna en conflicto
+	}{
+		{"mismo tenant y rol", usuarioExistente, `[{"id":"g-1","name":"monitorista"}]`, false, 0},
+		{"mismo tenant sin grupo", usuarioExistente, `[]`, false, 1},
+		{"tenant distinto", strings.Replace(usuarioExistente, "tenant-a", "tenant-b", 1), `[{"id":"g-1","name":"monitorista"}]`, true, 0},
+		{"tenant con dos valores", strings.Replace(usuarioExistente, `["tenant-a"]`, `["tenant-a","tenant-b"]`, 1), `[{"id":"g-1","name":"monitorista"}]`, true, 0},
+		{"sin tenant", `[{"id":"` + subKC + `","username":"ana@ai27.mx"}]`, `[{"id":"g-1","name":"monitorista"}]`, true, 0},
+		{"rol distinto", usuarioExistente, `[{"id":"g-2","name":"supervisor"}]`, true, 0},
+		{"rol pedido y otro", usuarioExistente, `[{"id":"g-1","name":"monitorista"},{"id":"g-2","name":"supervisor"}]`, true, 0},
+	}
+	for _, c := range casos {
+		t.Run(c.nombre, func(t *testing.T) {
+			su := nuevoServidorUsuarios(0, 0)
+			defer su.cerrar()
+			su.existente, su.grupos = c.existente, c.grupos
+
+			sub, err := su.adaptador(t).CrearUsuario(context.Background(), alta)
+			if c.conflicto {
+				if !errors.Is(err, idp.ErrConflicto) || sub != "" {
+					t.Errorf("CrearUsuario = %q, %v; se esperaba ErrConflicto sin sub", sub, err)
+				}
+			} else if err != nil || sub != subKC {
+				t.Errorf("CrearUsuario = %q, %v; se esperaba %q (idempotente)", sub, err, subKC)
+			}
+			if got := su.escrituras.Load(); got != c.escrituras {
+				t.Errorf("escrituras en Keycloak = %d; se esperaban %d", got, c.escrituras)
+			}
+		})
 	}
 }
