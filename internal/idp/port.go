@@ -56,8 +56,11 @@ var (
 
 	// ErrUsuarioNoEncontrado indica que el `sub` no corresponde a ningún
 	// usuario del IdP (borrado a mano, o de otro proveedor). Es permanente,
-	// como ErrConflicto: el consumidor lo traduce a "no encontrado" en vez de
-	// reintentar la sincronización (DEC-192 #1).
+	// como ErrConflicto: el consumidor no lo reintenta. Si todavía no guardó
+	// nada lo traduce a "no encontrado" (reactivar); si el cambio local ya se
+	// guardó, a "sincronización pendiente" (editar, desactivar, cambiar o
+	// resincronizar el rol), porque el cambio sí ocurrió (DEC-192 #1,
+	// enmienda del 2026-12-30).
 	ErrUsuarioNoEncontrado = errors.New("idp: usuario no encontrado en el IdP")
 )
 
