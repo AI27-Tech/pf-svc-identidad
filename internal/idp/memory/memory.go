@@ -241,6 +241,18 @@ func (p *Provider) ActualizarNombre(_ context.Context, idpSubject, nombre string
 	return nil
 }
 
+// QuitarDeGrupo deja al usuario sin grupo de rol, sólo para pruebas: es el
+// estado en el que lo deja una falla a medias de MoverDeGrupo en el IdP real
+// (quitó el grupo viejo y no alcanzó a poner el nuevo), que es lo que la
+// resincronización de DEC-192 #2 tiene que reparar.
+func (p *Provider) QuitarDeGrupo(idpSubject string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if u, ok := p.admin[idpSubject]; ok {
+		u.Grupo = ""
+	}
+}
+
 // NombreAdmin expone, sólo para pruebas, el nombre del perfil de un usuario.
 func (p *Provider) NombreAdmin(idpSubject string) string {
 	p.mu.Lock()
