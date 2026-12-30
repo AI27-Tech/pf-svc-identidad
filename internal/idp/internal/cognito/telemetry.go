@@ -64,7 +64,10 @@ func (t *telemetria) record(ctx context.Context, span trace.Span, op string, cat
 }
 
 // resultadoDe usa los mismos valores que kc: la cancelación es `otro`, nunca
-// `proveedor_no_disponible`.
+// `proveedor_no_disponible`. Las dos categorías permanentes de la
+// administración (`conflicto` y `usuario_no_encontrado`, DEC-192 #1) aparecen
+// con su propio valor: el tablero distingue una caída de Cognito de un rechazo
+// que no converge al reintentar.
 func resultadoDe(cat categoria) string {
 	if cat == cancelado {
 		return "otro"

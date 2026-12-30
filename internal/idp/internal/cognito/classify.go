@@ -18,8 +18,10 @@ const (
 	opRevoke     = "revoke"
 	opLinkSesion = "link_sesion"
 
-	// IdpAdmin (E4-T11). No tienen fila en codigosPorOp: todo error de Cognito
-	// es proveedor_no_disponible, que el gobierno reintenta, igual que kc/admin.go.
+	// IdpAdmin (E4-T11). No tienen fila en codigosPorOp: el error de la API de
+	// Cognito es proveedor_no_disponible, que el gobierno reintenta. Las dos
+	// causas permanentes que el adaptador decide él mismo (conflicto de tenant o
+	// rol y `sub` inexistente) salen como su propia categoría (DEC-192 #1).
 	opCrearUsuario        = "crear_usuario"
 	opDeshabilitarUsuario = "deshabilitar_usuario"
 	opHabilitarUsuario    = "habilitar_usuario"
@@ -35,7 +37,12 @@ const (
 	credencialInvalida    categoria = "credencial_invalida"
 	refreshInvalido       categoria = "refresh_invalido"
 	proveedorNoDisponible categoria = "proveedor_no_disponible"
-	cancelado             categoria = "cancelado"
+	// conflicto y usuarioNoEncontrado son causas PERMANENTES de la
+	// administración (DEC-192 #1): el gobierno no las reintenta y el panel ve
+	// 409 o 404 en vez de "proveedor no disponible".
+	conflicto           categoria = "conflicto"
+	usuarioNoEncontrado categoria = "usuario_no_encontrado"
+	cancelado           categoria = "cancelado"
 )
 
 // causa acompaña a proveedor_no_disponible en la telemetría. Lista cerrada.
@@ -46,7 +53,6 @@ const (
 	causaRed       causa = "red"
 	causaErrorAPI  causa = "error_api"
 	causaCuerpoInv causa = "cuerpo_invalido"
-	causaConflicto causa = "conflicto" // el usuario ya existe con otro tenant o rol (CrearUsuario)
 	causaNinguna   causa = ""
 )
 
@@ -140,6 +146,10 @@ func errorDe(op string, cat categoria, callerCtxErr error) error {
 		return fmt.Errorf("idp/cognito: %s: %w", op, idp.ErrCredencialInvalida)
 	case refreshInvalido:
 		return fmt.Errorf("idp/cognito: %s: %w", op, idp.ErrRefreshInvalido)
+	case conflicto:
+		return fmt.Errorf("idp/cognito: %s: %w", op, idp.ErrConflicto)
+	case usuarioNoEncontrado:
+		return fmt.Errorf("idp/cognito: %s: %w", op, idp.ErrUsuarioNoEncontrado)
 	case cancelado:
 		if callerCtxErr == nil {
 			callerCtxErr = context.Canceled

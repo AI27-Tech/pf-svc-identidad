@@ -43,6 +43,18 @@ var (
 	// condición que impida intentar la operación (p. ej. configuración
 	// incompleta). El consumidor puede reintentar; la falla es transitoria.
 	ErrProveedorNoDisponible = errors.New("idp: proveedor no disponible")
+
+	// ErrConflicto indica que el alta choca con un usuario que YA existe en el
+	// IdP con otro tenant u otro rol, así que no es la misma alta y no se
+	// reutiliza. Es permanente: reintentar no converge, y el consumidor debe
+	// resolverlo en el IdP o con otro identificador (DEC-192 #1).
+	ErrConflicto = errors.New("idp: el usuario ya existe con otro tenant o rol")
+
+	// ErrUsuarioNoEncontrado indica que el `sub` no corresponde a ningún
+	// usuario del IdP (borrado a mano, o de otro proveedor). Es permanente,
+	// como ErrConflicto: el consumidor lo traduce a "no encontrado" en vez de
+	// reintentar la sincronización (DEC-192 #1).
+	ErrUsuarioNoEncontrado = errors.New("idp: usuario no encontrado en el IdP")
 )
 
 // Credentials es la credencial de acceso que el sujeto presenta al emitir una
