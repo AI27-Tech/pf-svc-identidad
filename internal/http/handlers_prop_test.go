@@ -280,12 +280,15 @@ func TestCodigosDeMaquinaGobierno(t *testing.T) {
 		{gobierno.ErrUltimoAdministrador, http.StatusConflict, "ultimo_administrador"},
 		{gobierno.ErrCruceAudiencia, http.StatusConflict, "rol_cruza_audiencia"},
 		{autorizacion.ErrSujetoNoEncontrado, http.StatusNotFound, "no_encontrado"},
-		// Permanentes del IdP (DEC-192 #1): el conflicto del alta sale 409 y un
-		// `sub` que no está en el IdP, 404. Antes caían sin categoría (501
-		// `no_implementado`) o en 409 `idp_sync_pending`.
+		// Permanentes del IdP antes de guardar (DEC-192 #1): el conflicto del
+		// alta sale 409 y un `sub` que no está en el IdP al reactivar, 404.
+		// Antes caían sin categoría (501 `no_implementado`).
 		{idp.ErrConflicto, http.StatusConflict, "conflicto"},
 		{idp.ErrUsuarioNoEncontrado, http.StatusNotFound, "no_encontrado"},
 		{gobierno.ErrIdpSyncPending, http.StatusConflict, "idp_sync_pending"},
+		// Después de guardar, el `sub` perdido es 409 `idp_sync_pending`, no
+		// 404: el cambio local sí quedó (enmienda de DEC-192 #1).
+		{fmt.Errorf("%w: %w", gobierno.ErrIdpSyncPending, idp.ErrUsuarioNoEncontrado), http.StatusConflict, "idp_sync_pending"},
 		// IdP caído antes de cambiar la base (alta, reactivación): 503, no 501.
 		{idp.ErrProveedorNoDisponible, http.StatusServiceUnavailable, "degradado"},
 		// Si el cambio local ya ocurrió, sigue mandando el 409 de sincronización

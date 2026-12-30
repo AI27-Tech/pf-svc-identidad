@@ -708,18 +708,23 @@ func (s *servicio) publicarAlcance(ctx context.Context, tx pgx.Tx, a AlcanceEfec
 
 // sincronizarIdp ejecuta la operación del IdP con reintento de espera creciente
 // (máx 3). Si se agotan, devuelve ErrIdpSyncPending SIN revertir el commit
-// local (C1): local manda.
+// local (C1): local manda. Solo se llama DESPUÉS de guardar en la base.
 func (s *servicio) sincronizarIdp(ctx context.Context, op func() error) error {
 	var ultimo error
 	for intento := 0; intento < maxIntentosIdp; intento++ {
 		if ultimo = op(); ultimo == nil {
 			return nil
 		}
-		// Un conflicto o un `sub` que no está en el IdP no convergen al
-		// reintentar: se devuelven tal cual para que el borde responda 409 o 404
-		// en vez de pedir un reintento imposible con `idp_sync_pending`
-		// (DEC-192 #1).
-		if errors.Is(ultimo, idp.ErrConflicto) || errors.Is(ultimo, idp.ErrUsuarioNoEncontrado) {
+		// Un `sub` que no está en el IdP no aparece al reintentar, pero el
+		// cambio local ya se guardó: sale ErrIdpSyncPending (409) sin
+		// reintento, no un 404 que diría que nada pasó (enmienda de DEC-192 #1).
+		// La causa se conserva en la cadena; la tabla `clases` pone
+		// ErrIdpSyncPending antes que ErrUsuarioNoEncontrado.
+		if errors.Is(ultimo, idp.ErrUsuarioNoEncontrado) {
+			return fmt.Errorf("%w: %w", ErrIdpSyncPending, ultimo)
+		}
+		// Un conflicto tampoco converge; se devuelve tal cual (DEC-192 #1).
+		if errors.Is(ultimo, idp.ErrConflicto) {
 			return ultimo
 		}
 		if intento < maxIntentosIdp-1 && s.reintentoEspera != nil {

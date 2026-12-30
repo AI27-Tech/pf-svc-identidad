@@ -10,8 +10,8 @@ import (
 
 // Prueba sin Postgres de la política de reintento de la sincronización con el
 // IdP: qué se reintenta y qué no (DEC-192 #1). Un error permanente reintentado
-// tres veces es tiempo perdido y, peor, el panel recibe `idp_sync_pending`, que
-// le pide reintentar algo que nunca va a converger.
+// tres veces es tiempo perdido: el segundo intento no va a encontrar lo que el
+// primero no encontró.
 func TestSincronizarIdpNoReintentaLoPermanente(t *testing.T) {
 	casos := map[string]struct {
 		err       error
@@ -21,8 +21,10 @@ func TestSincronizarIdpNoReintentaLoPermanente(t *testing.T) {
 		"conflicto: un intento": {
 			fmt.Errorf("idp/cognito: crear_usuario: %w", idp.ErrConflicto), 1, idp.ErrConflicto,
 		},
-		"usuario inexistente: un intento": {
-			fmt.Errorf("idp/cognito: mover_de_grupo: %w", idp.ErrUsuarioNoEncontrado), 1, idp.ErrUsuarioNoEncontrado,
+		// Después de guardar, un `sub` que no está en el IdP queda pendiente de
+		// sincronizar (409), sin reintento (enmienda de DEC-192 #1).
+		"usuario inexistente: un intento y queda pendiente": {
+			fmt.Errorf("idp/cognito: mover_de_grupo: %w", idp.ErrUsuarioNoEncontrado), 1, ErrIdpSyncPending,
 		},
 		"proveedor caído: agota los tres y queda pendiente": {
 			fmt.Errorf("idp/cognito: mover_de_grupo: %w", idp.ErrProveedorNoDisponible), maxIntentosIdp, ErrIdpSyncPending,
@@ -41,6 +43,10 @@ func TestSincronizarIdpNoReintentaLoPermanente(t *testing.T) {
 			}
 			if !errors.Is(err, c.centinela) {
 				t.Errorf("err = %v; se esperaba %v", err, c.centinela)
+			}
+			// La causa del IdP sigue en la cadena, para el log y para errors.Is.
+			if !errors.Is(err, c.err) {
+				t.Errorf("err = %v; perdió la causa %v", err, c.err)
 			}
 			// Un permanente no debe disfrazarse de "reintenta y sincroniza".
 			if c.centinela != ErrIdpSyncPending && errors.Is(err, ErrIdpSyncPending) {

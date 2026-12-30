@@ -120,20 +120,21 @@ var clases = []clase{
 	{ErrRolSinAlcance, platformerrors.CategoryConflicto, "rol_sin_alcance"},
 	{ErrSubordinadoRolInvalido, platformerrors.CategoryConflicto, "subordinado_rol_invalido"},
 	{ErrSubordinadoConSuperior, platformerrors.CategoryConflicto, "subordinado_con_superior"},
-	// Condiciones PERMANENTES del IdP (DEC-192 #1). Van antes de
-	// ErrIdpSyncPending porque la primera fila que casa decide, y estas dos no
-	// se reintentan: el alta con un usuario ajeno es 409 y un `sub` que no está
-	// en el IdP es 404. El `codigo` es el genérico de la categoría
-	// (`conflicto`, `no_encontrado`), que el contrato ya admite; no se inventa
-	// uno nuevo.
+	// El cambio local sí ocurrió; el 409 avisa que falta sincronizar el IdP.
+	// Va ANTES de las causas del IdP porque la primera fila que casa decide:
+	// después de guardar, un `sub` que no está en el IdP también es 409
+	// `idp_sync_pending`, no 404 (enmienda de DEC-192 #1).
+	{ErrIdpSyncPending, platformerrors.CategoryConflicto, "idp_sync_pending"},
+	// Condiciones PERMANENTES del IdP cuando todavía no se guardó nada
+	// (DEC-192 #1): el alta con un usuario ajeno es 409 y un `sub` que no está
+	// en el IdP al reactivar es 404. El `codigo` es el genérico de la categoría
+	// (`conflicto`, `no_encontrado`), que el contrato ya admite.
 	{idp.ErrConflicto, platformerrors.CategoryConflicto, ""},
 	{idp.ErrUsuarioNoEncontrado, platformerrors.CategoryNoEncontrado, ""},
-	// El cambio local sí ocurrió; el 409 avisa que reintentar sincroniza el IdP.
-	{ErrIdpSyncPending, platformerrors.CategoryConflicto, "idp_sync_pending"},
 	// El IdP no responde en una operación que lo llama ANTES de cambiar algo en
 	// la base (alta, reactivación): 503 degradado, no 501 "no implementado".
-	// Va después de ErrIdpSyncPending, que envuelve este mismo error cuando el
-	// cambio local ya ocurrió y debe seguir saliendo como 409.
+	// Como las dos de arriba, va después de ErrIdpSyncPending, que la envuelve
+	// cuando el cambio local ya ocurrió.
 	{idp.ErrProveedorNoDisponible, platformerrors.CategoryDegradado, ""},
 }
 
