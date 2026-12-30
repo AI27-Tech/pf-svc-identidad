@@ -86,9 +86,12 @@ var (
 	// tabla resuelve una asignación concurrente.
 	ErrSubordinadoConSuperior = stderrors.New("un subordinado ya tiene otro superior")
 
-	// ErrIdpSyncPending: el cambio se comprometió en local (estado + traza +
-	// outbox), pero la sincronización con el IdP falló tras agotar los
-	// reintentos. El cambio local NO se revierte (C1, DEC-085): local manda.
+	// ErrIdpSyncPending: el IdP no quedó como dice la base local. Casi siempre
+	// el cambio ya se comprometió en local (estado + traza + outbox) y la
+	// sincronización falló tras los reintentos; el cambio local NO se revierte
+	// (C1, DEC-085): local manda. En la resincronización del mismo rol
+	// (DEC-192 #2) no hubo cambio local: el IdP sigue desalineado y el remedio
+	// es el mismo, reintentar. El mensaje público no afirma ninguno de los dos.
 	ErrIdpSyncPending = stderrors.New("sincronización con el IdP pendiente")
 )
 
