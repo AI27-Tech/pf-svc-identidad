@@ -29,7 +29,11 @@ func (e errStatus) Error() string { return fmt.Sprintf("status %d", int(e)) }
 func errorAdmin(op string, err error) error {
 	var st errStatus
 	if errors.As(err, &st) && int(st) == http.StatusNotFound {
-		return fmt.Errorf("idp/keycloak: %s: %w", op, idp.ErrUsuarioNoEncontrado)
+		// Se conserva el error original (operación y status) en la cadena.
+		// shortcut: un 404 por un realm o una ruta mal configurados también cae
+		// aquí; distinguirlo exige leer el cuerpo de Keycloak («User not found»).
+		// Subir a eso si aparece una configuración mala en un entorno real.
+		return fmt.Errorf("idp/keycloak: %s: %v: %w", op, err, idp.ErrUsuarioNoEncontrado)
 	}
 	return fmt.Errorf("idp/keycloak: %s: %v: %w", op, err, idp.ErrProveedorNoDisponible)
 }
