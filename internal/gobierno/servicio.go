@@ -303,7 +303,8 @@ func (s *servicio) ReactivarSujeto(ctx context.Context, in CambioEstado) error {
 // ReemplazarRol: todo local en una tx (C1), luego sincroniza el IdP moviendo de
 // grupo (quita el anterior antes de agregar el nuevo, 7.6). En la misma tx
 // retira el alcance del rol anterior y lo deja en el detalle de la traza
-// `rol.revocado` (DEC-140 #3).
+// `rol.revocado` (DEC-140 #3). Pedir el rol que el sujeto ya tiene no es un
+// rechazo: resincroniza su grupo en el IdP y responde éxito (DEC-192 #2).
 func (s *servicio) ReemplazarRol(ctx context.Context, in ReemplazoRol) error {
 	// Autoescalamiento antes que la guarda de administrador: un no-admin que
 	// toca su propio rol recibe su código propio (E4-HU-018 Escenario 9).
@@ -346,7 +347,21 @@ func (s *servicio) ReemplazarRol(ctx context.Context, in ReemplazoRol) error {
 	}
 	rolAnterior := activas[0].Rol
 	if rolAnterior == in.RolNuevo {
-		return fmt.Errorf("reemplazar: %w", ErrRolIgual)
+		// Pedir el mismo rol RESINCRONIZA el grupo en el IdP en vez de
+		// rechazarse (DEC-192 #2). Si un cambio anterior falló entre quitar el
+		// grupo viejo y poner el nuevo, el usuario quedó sin grupo y no puede
+		// entrar; este era el único reintento que tenía el administrador y
+		// respondía `rol_igual` sin llegar al IdP. Agregar el grupo del rol es
+		// idempotente, así que si ya estaba bien no cambia nada. No se escribe
+		// traza ni outbox: el estado local no cambió, y el historial del sujeto
+		// no debe registrar un cambio que no ocurrió.
+		//
+		// shortcut: no quita un grupo de rol DISTINTO que el IdP tuviera, porque
+		// tras el commit local ya no existe el rol anterior que pedir quitar;
+		// subir a leer los grupos del IdP si aparece un caso real.
+		return s.sincronizarIdp(ctx, func() error {
+			return s.idpAdmin.MoverDeGrupo(ctx, suj.IdpSubject, "", string(in.RolNuevo))
+		})
 	}
 	if rolAnterior.EsInterno() != in.RolNuevo.EsInterno() {
 		return fmt.Errorf("reemplazar: %w", ErrCruceAudiencia)
@@ -682,6 +697,13 @@ func (s *servicio) sincronizarIdp(ctx context.Context, op func() error) error {
 	for intento := 0; intento < maxIntentosIdp; intento++ {
 		if ultimo = op(); ultimo == nil {
 			return nil
+		}
+		// Un conflicto o un `sub` que no está en el IdP no convergen al
+		// reintentar: se devuelven tal cual para que el borde responda 409 o 404
+		// en vez de pedir un reintento imposible con `idp_sync_pending`
+		// (DEC-192 #1).
+		if errors.Is(ultimo, idp.ErrConflicto) || errors.Is(ultimo, idp.ErrUsuarioNoEncontrado) {
+			return ultimo
 		}
 		if intento < maxIntentosIdp-1 && s.reintentoEspera != nil {
 			s.reintentoEspera(intento)

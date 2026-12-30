@@ -16,6 +16,7 @@ import (
 
 	"github.com/AI27-Tech/pf-svc-identidad/internal/autorizacion"
 	"github.com/AI27-Tech/pf-svc-identidad/internal/gobierno"
+	"github.com/AI27-Tech/pf-svc-identidad/internal/idp"
 	"github.com/AI27-Tech/pf-svc-identidad/internal/sesion"
 )
 
@@ -275,11 +276,16 @@ func TestCodigosDeMaquinaGobierno(t *testing.T) {
 	}{
 		{gobierno.ErrAutoescalamiento, http.StatusForbidden, "autoescalamiento"},
 		{gobierno.ErrNoAutorizado, http.StatusForbidden, "prohibido"},
-		{gobierno.ErrRolIgual, http.StatusConflict, "rol_igual"},
 		{gobierno.ErrSujetoDesactivado, http.StatusConflict, "sujeto_desactivado"},
 		{gobierno.ErrUltimoAdministrador, http.StatusConflict, "ultimo_administrador"},
 		{gobierno.ErrCruceAudiencia, http.StatusConflict, "rol_cruza_audiencia"},
 		{autorizacion.ErrSujetoNoEncontrado, http.StatusNotFound, "no_encontrado"},
+		// Permanentes del IdP (DEC-192 #1): el conflicto del alta sale 409 y un
+		// `sub` que no está en el IdP, 404. Antes caían sin categoría (501
+		// `no_implementado`) o en 409 `idp_sync_pending`.
+		{idp.ErrConflicto, http.StatusConflict, "conflicto"},
+		{idp.ErrUsuarioNoEncontrado, http.StatusNotFound, "no_encontrado"},
+		{gobierno.ErrIdpSyncPending, http.StatusConflict, "idp_sync_pending"},
 	}
 	for _, c := range casos {
 		rec := httptest.NewRecorder()

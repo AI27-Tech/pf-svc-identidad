@@ -686,7 +686,8 @@ func aPaginaHistorial(p gobierno.PaginaHistorial) gen.PaginaHistorial {
 
 // escribirErrorGobierno traduce el error con la tabla única de gobierno
 // (gobierno.Classify) a la forma `Error` del contrato, con su `codigo` de
-// máquina (403 `autoescalamiento`, 409 `rol_igual`, `ultimo_administrador`…).
+// máquina (403 `autoescalamiento`, 409 `ultimo_administrador`, 404
+// `no_encontrado`…).
 func escribirErrorGobierno(w http.ResponseWriter, err error) {
 	escribirError(w, gobierno.Classify(err))
 }

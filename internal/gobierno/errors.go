@@ -6,6 +6,7 @@ import (
 	platformerrors "github.com/AI27-Tech/pf-pkg-platform-go/errors"
 
 	"github.com/AI27-Tech/pf-svc-identidad/internal/autorizacion"
+	"github.com/AI27-Tech/pf-svc-identidad/internal/idp"
 )
 
 // Errores centinela del dominio de gobierno. Reusan, donde aplica, los del
@@ -23,9 +24,6 @@ var (
 	// activo. Un reemplazo exige un rol anterior que revocar; si no lo hay, se
 	// usa AsignarRolInicial.
 	ErrSujetoSinRol = stderrors.New("el sujeto no tiene un rol activo que reemplazar")
-
-	// ErrRolIgual: el rol pedido es el mismo que el activo del sujeto.
-	ErrRolIgual = stderrors.New("el rol nuevo es igual al rol activo")
 
 	// ErrSujetoDesactivado: se intentó asignar o reemplazar el rol de un sujeto
 	// desactivado. No se asigna rol a un sujeto inactivo (C2/G-5).
@@ -110,7 +108,6 @@ var clases = []clase{
 	{ErrCruceAudiencia, platformerrors.CategoryConflicto, "rol_cruza_audiencia"},
 	{ErrUltimoAdministrador, platformerrors.CategoryConflicto, "ultimo_administrador"},
 	{ErrSujetoDesactivado, platformerrors.CategoryConflicto, "sujeto_desactivado"},
-	{ErrRolIgual, platformerrors.CategoryConflicto, "rol_igual"},
 	{ErrSujetoYaTieneRol, platformerrors.CategoryConflicto, ""},
 	{autorizacion.ErrAsignacionDuplicada, platformerrors.CategoryConflicto, ""},
 	{autorizacion.ErrSujetoNoEncontrado, platformerrors.CategoryNoEncontrado, ""},
@@ -123,6 +120,14 @@ var clases = []clase{
 	{ErrRolSinAlcance, platformerrors.CategoryConflicto, "rol_sin_alcance"},
 	{ErrSubordinadoRolInvalido, platformerrors.CategoryConflicto, "subordinado_rol_invalido"},
 	{ErrSubordinadoConSuperior, platformerrors.CategoryConflicto, "subordinado_con_superior"},
+	// Condiciones PERMANENTES del IdP (DEC-192 #1). Van antes de
+	// ErrIdpSyncPending porque la primera fila que casa decide, y estas dos no
+	// se reintentan: el alta con un usuario ajeno es 409 y un `sub` que no está
+	// en el IdP es 404. El `codigo` es el genérico de la categoría
+	// (`conflicto`, `no_encontrado`), que el contrato ya admite; no se inventa
+	// uno nuevo.
+	{idp.ErrConflicto, platformerrors.CategoryConflicto, ""},
+	{idp.ErrUsuarioNoEncontrado, platformerrors.CategoryNoEncontrado, ""},
 	// El cambio local sí ocurrió; el 409 avisa que reintentar sincroniza el IdP.
 	{ErrIdpSyncPending, platformerrors.CategoryConflicto, "idp_sync_pending"},
 }
